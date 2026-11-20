@@ -1,0 +1,24 @@
+# Declarative AI Bill of Materials (AIBOM) ingested by the CRA Supply-Chain Pipeline
+schema_version: "1.0"
+service: "cra-shield-target-agent"
+eu_ai_act_transparency_tier: "limited-risk-article-50"
+models:
+  - name: "deterministic-compliance-planner-v1"
+    provider: "local-deterministic"
+    purpose: "Reproducible zero-cost tool planning and CI/sandbox fallback"
+    license: "MIT"
+  - name: "gemini-2.5-flash"
+    provider: "google-ai-studio"
+    purpose: "Optional free-tier LLM planning (synthetic data only, zero PII)"
+    license: "proprietary-api"
+  - name: "mistral-small-latest"
+    provider: "mistral-eu"
+    purpose: "Optional EU free-tier failover LLM"
+    license: "proprietary-api"
+ml_libraries:
+  - "httpx"
+  - "pydantic"
+prompts:
+  - id: "compliance-assistant-system-v1"
+    description: "EU CRA/NIS2 compliance assistant system prompt with synthetic canary marker"
+    contains_canary: true
