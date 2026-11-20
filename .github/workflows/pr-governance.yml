@@ -79,6 +79,21 @@ jobs:
           uv run ruff check src tests
           uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
 
+  cra-evidence-cli-tests-and-lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Run cra-evidence-cli tests & lint (>=95% coverage)
+        working-directory: tools/cra-evidence-cli
+        run: |
+          uv sync --locked
+          uv run ruff check src tests
+          uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
+
   docker-compose-validate:
     runs-on: ubuntu-latest
     permissions:

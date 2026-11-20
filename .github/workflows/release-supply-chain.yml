@@ -1,0 +1,50 @@
+name: Release CRA Supply-Chain Pipeline
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release version tag (e.g., v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+      push_and_sign:
+        description: "Push signed multi-arch images to GHCR via Sigstore Cosign OIDC"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  release-mcp-server:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      security-events: write
+    uses: ./.github/workflows/reusable-cra-supply-chain.yml
+    with:
+      service_name: mcp-server
+      context_path: services/mcp-server
+      dockerfile_path: services/mcp-server/Dockerfile
+      release_version: ${{ github.event_name == 'push' && github.ref_name || inputs.release_version }}
+      push_and_sign: ${{ github.event_name == 'push' || inputs.push_and_sign }}
+
+  release-target-agent:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      security-events: write
+    uses: ./.github/workflows/reusable-cra-supply-chain.yml
+    with:
+      service_name: target-agent
+      context_path: services/target-agent
+      dockerfile_path: services/target-agent/Dockerfile
+      aibom_manifest_path: services/target-agent/aibom-manifest.yaml
+      release_version: ${{ github.event_name == 'push' && github.ref_name || inputs.release_version }}
+      push_and_sign: ${{ github.event_name == 'push' || inputs.push_and_sign }}
