@@ -71,7 +71,7 @@ make compose-config # Validates local Docker Compose syntax and env interpolatio
 ## Phased Delivery Roadmap (Separate Reviewed PRs)
 
 - [x] **Phase 0 (`PR #1`)**: Repository foundation, DDD/Hexagonal `SPEC.md`, JSON Contract Schemas, WSL2 Native Docker Compose base, Hetzner/Cloudflare env templates, Makefile & PR Governance CI.
-- [ ] **Phase 1A (`PR #2`)**: `services/mcp-server` (Hexagonal + DDD, MCP JSON-RPC tools, synthetic EU datasets, >=95% cov).
+- [x] **Phase 1A (`PR #2`)**: `services/mcp-server` (Hexagonal + DDD, MCP JSON-RPC tools, synthetic EU datasets, >=95% cov).
 - [ ] **Phase 1B (`PR #3`)**: `services/target-agent` (Hexagonal + DDD, baseline vs hardened modes, AIBOM manifest, >=95% cov).
 - [ ] **Phase 1C (`PR #4`)**: Reusable GitHub Actions supply-chain pipeline (Semgrep, Checkov, Trivy, Syft SBOM/AIBOM, Cosign OIDC, `cra-evidence.json`, SARIF).
 - [ ] **Phase 2 (`PR #5`)**: `services/cra-correlator` (ENISA EUVD + OSV + CISA KEV resilient dual intel, CRA Art. 14 24h/72h/14d alerts, CycloneDX VEX, >=95% cov).

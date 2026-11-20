@@ -1,0 +1,42 @@
+[project]
+name = "cra-shield-mcp-server"
+version = "0.1.0"
+description = "Enterprise Tools & Compliance Data MCP Server (Hexagonal / Clean / DDD)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "pydantic>=2.10.0",
+    "uvicorn>=0.34.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.0",
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.9.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+omit = ["src/mcp_server/infrastructure/main.py"]
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true
