@@ -51,7 +51,8 @@ jobs:
       id-token: write
       security-events: write
     env:
-      SERVICE_NAME: ${{ inputs.service_name }}
+      RAW_OWNER: ${{ github.repository_owner }}
+      RAW_SERVICE_NAME: ${{ inputs.service_name }}
       CONTEXT_PATH: ${{ inputs.context_path }}
       DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
       RELEASE_VERSION: ${{ inputs.release_version }}
@@ -59,10 +60,21 @@ jobs:
       SUPPORT_MONTHS: ${{ inputs.support_months }}
       CONTACT_EMAIL: ${{ inputs.contact_email }}
       PUSH_AND_SIGN: ${{ inputs.push_and_sign }}
-      IMAGE_REF: ghcr.io/${{ github.repository_owner }}/cra-shield-${{ inputs.service_name }}
+      JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Normalize OCI image reference (GHCR lowercase requirement)
+        run: |
+          OWNER_LOWER="$(printf '%s' "$RAW_OWNER" | tr '[:upper:]' '[:lower:]')"
+          SERVICE_LOWER="$(printf '%s' "$RAW_SERVICE_NAME" | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "$SERVICE_LOWER" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+            echo "Invalid service_name: $SERVICE_LOWER" >&2
+            exit 1
+          fi
+          echo "SERVICE_NAME=${SERVICE_LOWER}" >> "$GITHUB_ENV"
+          echo "IMAGE_REF=ghcr.io/${OWNER_LOWER}/cra-shield-${SERVICE_LOWER}" >> "$GITHUB_ENV"
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -73,23 +85,26 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Run Semgrep SAST scan (SARIF)
+      - name: Run Semgrep SAST scan (SARIF, fail-closed on scanner error)
         run: |
           mkdir -p .cra-out
           uvx --from semgrep==1.105.0 semgrep scan \
             --config p/python --config p/security-audit \
             --sarif --output .cra-out/semgrep.sarif \
-            "$CONTEXT_PATH" || true
+            "$CONTEXT_PATH"
+          test -s .cra-out/semgrep.sarif
 
       - name: Run Checkov IaC & Dockerfile scan (SARIF)
         run: |
-          mkdir -p .cra-out
+          mkdir -p .cra-out/checkov
           uvx --from checkov==3.2.369 checkov \
             --file "$DOCKERFILE_PATH" \
             --framework dockerfile \
             --output sarif --output-file-path .cra-out/checkov \
             --soft-fail
           mv .cra-out/checkov/results_sarif.sarif .cra-out/checkov.sarif
+          rmdir .cra-out/checkov
+          test -s .cra-out/checkov.sarif
 
       - name: Login to GitHub Container Registry (GHCR)
         if: inputs.push_and_sign
@@ -112,31 +127,50 @@ jobs:
             ${{ env.IMAGE_REF }}:${{ inputs.release_version }}
           provenance: false
 
+      - name: Resolve immutable image scan reference (anti-TOCTOU)
+        env:
+          IMAGE_DIGEST: ${{ steps.build_image.outputs.digest }}
+        run: |
+          if [ "$PUSH_AND_SIGN" = "true" ]; then
+            if [ -z "$IMAGE_DIGEST" ]; then
+              echo "Missing pushed image digest" >&2
+              exit 1
+            fi
+            echo "RESOLVED_DIGEST=${IMAGE_DIGEST}" >> "$GITHUB_ENV"
+            echo "SCAN_REF=${IMAGE_REF}@${IMAGE_DIGEST}" >> "$GITHUB_ENV"
+          else
+            LOCAL_DIGEST="$(docker inspect --format='{{.Id}}' "${IMAGE_REF}:${RELEASE_VERSION}")"
+            echo "RESOLVED_DIGEST=${LOCAL_DIGEST}" >> "$GITHUB_ENV"
+            echo "SCAN_REF=${IMAGE_REF}:${RELEASE_VERSION}" >> "$GITHUB_ENV"
+          fi
+
       - name: Scan OCI image with Trivy (SARIF)
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         with:
-          image-ref: ${{ env.IMAGE_REF }}:${{ inputs.release_version }}
+          image-ref: ${{ env.SCAN_REF }}
           format: sarif
           output: .cra-out/trivy.sarif
           ignore-unfixed: false
           severity: CRITICAL,HIGH,MEDIUM,LOW
 
-      - name: Generate CycloneDX SBOM with Syft
+      - name: Generate CycloneDX 1.6 SBOM with Syft
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
         with:
-          image: ${{ env.IMAGE_REF }}:${{ inputs.release_version }}
-          format: cyclonedx-json
+          image: ${{ env.SCAN_REF }}
+          format: cyclonedx-json@1.6
           output-file: .cra-out/sbom.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Generate CycloneDX AIBOM (AI-enabled services)
         if: inputs.aibom_manifest_path != ''
         run: |
-          cd tools/cra-evidence-cli
-          uv sync --locked
-          uv run python -m cra_evidence_cli build-aibom \
-            --manifest "../../$AIBOM_MANIFEST_PATH" \
+          uv sync --project tools/cra-evidence-cli --locked
+          PYTHONPATH=tools/cra-evidence-cli/src uv run --project tools/cra-evidence-cli \
+            python -m cra_evidence_cli build-aibom \
+            --manifest "$AIBOM_MANIFEST_PATH" \
             --release-version "$RELEASE_VERSION" \
-            --output "../../.cra-out/aibom.cdx.json"
+            --output ".cra-out/aibom.cdx.json"
 
       - name: Install Sigstore Cosign
         if: inputs.push_and_sign
@@ -145,80 +179,90 @@ jobs:
       - name: Sign OCI image & attach CycloneDX SBOM/AIBOM attestations (Keyless OIDC)
         if: inputs.push_and_sign
         id: cosign_sign
-        env:
-          IMAGE_DIGEST: ${{ steps.build_image.outputs.digest }}
-          CERT_IDENTITY_REGEXP: "^https://github.com/${{ github.repository }}/.github/workflows/reusable-cra-supply-chain.yml@"
         run: |
-          TARGET="${IMAGE_REF}@${IMAGE_DIGEST}"
-          cosign sign --yes "$TARGET"
-          cosign attest --yes --predicate .cra-out/sbom.cdx.json --type cyclonedx "$TARGET"
+          CERT_IDENTITY="https://github.com/${JOB_WORKFLOW_REF}"
+          cosign sign --yes "$SCAN_REF"
+          cosign attest --yes --predicate .cra-out/sbom.cdx.json --type cyclonedx "$SCAN_REF"
           if [ -f .cra-out/aibom.cdx.json ]; then
-            cosign attest --yes --predicate .cra-out/aibom.cdx.json --type cyclonedx "$TARGET"
+            cosign attest --yes --predicate .cra-out/aibom.cdx.json --type cyclonedx "$SCAN_REF"
           fi
-          cosign verify \
+          VERIFY_JSON="$(cosign verify \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-            "$TARGET"
+            --certificate-identity "$CERT_IDENTITY" \
+            "$SCAN_REF")"
+          REKOR_LOG_ID="$(printf '%s' "$VERIFY_JSON" | python3 -c "import json, sys; data = json.load(sys.stdin); print(data[0].get('optional', {}).get('Bundle', {}).get('Payload', {}).get('logID', ''))")"
           cosign verify-attestation \
             --type cyclonedx \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-            "$TARGET" > /dev/null
+            --certificate-identity "$CERT_IDENTITY" \
+            "$SCAN_REF" > /dev/null
           echo "verified=true" >> "$GITHUB_OUTPUT"
+          echo "rekor_log_id=${REKOR_LOG_ID}" >> "$GITHUB_OUTPUT"
 
       - name: Assemble & schema-validate cra-evidence.json
         env:
-          IMAGE_DIGEST: ${{ steps.build_image.outputs.digest }}
           SIG_VERIFIED: ${{ steps.cosign_sign.outputs.verified == 'true' }}
-          WORKFLOW_REF: ${{ github.workflow_ref }}
+          REKOR_LOG_ID: ${{ steps.cosign_sign.outputs.rekor_log_id }}
         run: |
-          DIGEST="${IMAGE_DIGEST}"
-          if [ -z "$DIGEST" ]; then
-            DIGEST="$(docker inspect --format='{{.Id}}' "${IMAGE_REF}:${RELEASE_VERSION}")"
-          fi
+          test -s .cra-out/trivy.sarif
+          test -s .cra-out/sbom.cdx.json
           PLATFORMS="linux/amd64"
-          AIBOM_ARGS=""
-          SIG_ARGS=""
+          EXTRA_ARGS=()
           if [ "$PUSH_AND_SIGN" = "true" ]; then
             PLATFORMS="linux/amd64,linux/arm64"
           fi
           if [ -f .cra-out/aibom.cdx.json ]; then
-            AIBOM_ARGS="--aibom ../../.cra-out/aibom.cdx.json"
+            EXTRA_ARGS+=(--aibom ".cra-out/aibom.cdx.json")
           fi
           if [ "$SIG_VERIFIED" = "true" ]; then
-            SIG_ARGS="--signature-verified"
+            EXTRA_ARGS+=(--signature-verified)
           fi
-          cd tools/cra-evidence-cli
-          uv sync --locked
-          # shellcheck disable=SC2086
-          uv run python -m cra_evidence_cli generate-evidence \
-            --schema ../../schemas/cra-evidence.schema.json \
+          if [ -n "$REKOR_LOG_ID" ]; then
+            EXTRA_ARGS+=(--rekor-log-id "$REKOR_LOG_ID")
+          fi
+          uv sync --project tools/cra-evidence-cli --locked
+          PYTHONPATH=tools/cra-evidence-cli/src uv run --project tools/cra-evidence-cli \
+            python -m cra_evidence_cli generate-evidence \
+            --schema "schemas/cra-evidence.schema.json" \
             --product-name "cra-shield-${SERVICE_NAME}" \
             --release-version "$RELEASE_VERSION" \
             --support-months "$SUPPORT_MONTHS" \
             --contact-email "$CONTACT_EMAIL" \
             --oci-reference "${IMAGE_REF}:${RELEASE_VERSION}" \
-            --digest "$DIGEST" \
+            --digest "$RESOLVED_DIGEST" \
             --platforms "$PLATFORMS" \
-            --sbom ../../.cra-out/sbom.cdx.json \
-            $AIBOM_ARGS \
-            --certificate-identity "https://github.com/${WORKFLOW_REF}" \
-            $SIG_ARGS \
-            --semgrep-sarif ../../.cra-out/semgrep.sarif \
-            --checkov-sarif ../../.cra-out/checkov.sarif \
-            --trivy-sarif ../../.cra-out/trivy.sarif \
-            --output ../../.cra-out/cra-evidence.json
+            --sbom ".cra-out/sbom.cdx.json" \
+            --certificate-identity "https://github.com/${JOB_WORKFLOW_REF}" \
+            --semgrep-sarif ".cra-out/semgrep.sarif" \
+            --checkov-sarif ".cra-out/checkov.sarif" \
+            --trivy-sarif ".cra-out/trivy.sarif" \
+            --output ".cra-out/cra-evidence.json" \
+            "${EXTRA_ARGS[@]}"
 
-      - name: Upload SARIF results to GitHub Code Scanning
+      - name: Upload Semgrep SARIF to GitHub Code Scanning
+        if: inputs.push_and_sign
+        uses: github/codeql-action/upload-sarif@d2aacf54c2fbc910db8d7ec338fdb54ea48c692d # v3
+        with:
+          sarif_file: .cra-out/semgrep.sarif
+          category: semgrep-${{ env.SERVICE_NAME }}
+
+      - name: Upload Checkov SARIF to GitHub Code Scanning
+        if: inputs.push_and_sign
+        uses: github/codeql-action/upload-sarif@d2aacf54c2fbc910db8d7ec338fdb54ea48c692d # v3
+        with:
+          sarif_file: .cra-out/checkov.sarif
+          category: checkov-${{ env.SERVICE_NAME }}
+
+      - name: Upload Trivy SARIF to GitHub Code Scanning
         if: inputs.push_and_sign
         uses: github/codeql-action/upload-sarif@d2aacf54c2fbc910db8d7ec338fdb54ea48c692d # v3
         with:
           sarif_file: .cra-out/trivy.sarif
-          category: trivy-${{ inputs.service_name }}
+          category: trivy-${{ env.SERVICE_NAME }}
 
       - name: Upload CRA Compliance Evidence & SBOM/AIBOM/SARIF Bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: cra-supply-chain-${{ inputs.service_name }}-${{ inputs.release_version }}
+          name: cra-supply-chain-${{ env.SERVICE_NAME }}-${{ inputs.release_version }}
           path: .cra-out/
           retention-days: 90

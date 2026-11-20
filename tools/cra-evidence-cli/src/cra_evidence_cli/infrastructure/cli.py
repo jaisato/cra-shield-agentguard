@@ -13,14 +13,17 @@ from cra_evidence_cli.application import BuildAibomUseCase, GenerateCraEvidenceU
 from cra_evidence_cli.infrastructure.schema_validator import JsonSchemaEvidenceValidator
 
 
-def _load_optional_sarif(path_str: str | None) -> dict[str, Any]:
+def _load_sarif_strict(path_str: str | None) -> dict[str, Any] | None:
+    """Fail closed when an explicit SARIF path is missing or invalid JSON."""
     if not path_str:
-        return {"runs": []}
+        return None
     path = Path(path_str)
-    if not path.exists():
-        return {"runs": []}
+    if not path.is_file():
+        raise FileNotFoundError(f"SARIF file not found: {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
-    return data if isinstance(data, dict) else {"runs": []}
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in SARIF file: {path}")
+    return data
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -68,13 +71,19 @@ def main(argv: list[str] | None = None) -> int:
             release_version=args.release_version,
             prompt_hashes=args.prompt_hash or None,
         )
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(aibom_doc, indent=2, sort_keys=True), encoding="utf-8")
         return 0
 
     validator = JsonSchemaEvidenceValidator(args.schema)
     use_case = GenerateCraEvidenceUseCase(validator)
     platforms = [p.strip() for p in args.platforms.split(",") if p.strip()]
-    aibom_bytes = args.aibom.read_bytes() if args.aibom and args.aibom.exists() else None
+
+    aibom_bytes: bytes | None = None
+    if args.aibom is not None:
+        if not args.aibom.is_file():
+            raise FileNotFoundError(f"AIBOM file not found: {args.aibom}")
+        aibom_bytes = args.aibom.read_bytes()
 
     evidence = use_case.execute(
         product_name=args.product_name,
@@ -90,10 +99,11 @@ def main(argv: list[str] | None = None) -> int:
         certificate_identity=args.certificate_identity,
         rekor_log_id=args.rekor_log_id,
         signature_verified=args.signature_verified,
-        semgrep_sarif=_load_optional_sarif(args.semgrep_sarif),
-        checkov_sarif=_load_optional_sarif(args.checkov_sarif),
-        trivy_sarif=_load_optional_sarif(args.trivy_sarif),
+        semgrep_sarif=_load_sarif_strict(args.semgrep_sarif),
+        checkov_sarif=_load_sarif_strict(args.checkov_sarif),
+        trivy_sarif=_load_sarif_strict(args.trivy_sarif),
     )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(evidence, indent=2, sort_keys=True), encoding="utf-8")
     return 0
 

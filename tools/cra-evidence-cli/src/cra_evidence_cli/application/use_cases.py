@@ -4,41 +4,41 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any
 
 from cra_evidence_cli.domain import (
     AibomMetadata,
     CraEvidenceBundle,
     SbomMetadata,
     ScanSummary,
+    SchemaValidatorPort,
 )
 
 
-class SchemaValidatorPort(Protocol):
-    """Port validating generated cra-evidence.json against the JSON Schema contract."""
-
-    def validate(self, payload: dict[str, Any]) -> list[str]: ...
+def _parse_finite_float(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
 
 
 def _classify_sarif_severity(
-    result: dict[str, Any], rule_severities: dict[str, float]
+    result: dict[str, Any],
+    rule_severities: dict[str, float],
+    rule_levels: dict[str, str],
 ) -> str:
-    """Map SARIF result properties/rule security-severity or level into critical/high/medium/low."""
+    """Map SARIF 2.1.0 security-severity or level (with rule defaultConfiguration fallback)."""
     props = result.get("properties")
-    score: float | None = None
-    if isinstance(props, dict):
-        raw_score = props.get("security-severity")
-        if raw_score is not None:
-            try:
-                score = float(raw_score)
-            except (TypeError, ValueError):
-                score = None
+    score = _parse_finite_float(props.get("security-severity")) if isinstance(props, dict) else None
 
-    if score is None:
-        rule_id = result.get("ruleId")
-        if isinstance(rule_id, str) and rule_id in rule_severities:
-            score = rule_severities[rule_id]
+    rule_id = result.get("ruleId")
+    if score is None and isinstance(rule_id, str) and rule_id in rule_severities:
+        score = rule_severities[rule_id]
 
     if score is not None:
         if score >= 9.0:
@@ -49,7 +49,10 @@ def _classify_sarif_severity(
             return "medium"
         return "low"
 
-    level = str(result.get("level", "warning")).lower()
+    raw_level = result.get("level")
+    if not isinstance(raw_level, str) and isinstance(rule_id, str):
+        raw_level = rule_levels.get(rule_id, "warning")
+    level = str(raw_level or "warning").lower()
     if level == "error":
         return "high"
     if level == "warning":
@@ -69,37 +72,40 @@ class ParseSarifSummaryUseCase:
         for run in runs:
             if not isinstance(run, dict):
                 continue
-            rule_severities = self._extract_rule_severities(run)
+            rule_severities, rule_levels = self._extract_rule_metadata(run)
             results = run.get("results", [])
             if not isinstance(results, list):
                 continue
             for res in results:
                 if isinstance(res, dict):
-                    bucket = _classify_sarif_severity(res, rule_severities)
+                    bucket = _classify_sarif_severity(res, rule_severities, rule_levels)
                     counts[bucket] += 1
         return ScanSummary(**counts)
 
     @staticmethod
-    def _extract_rule_severities(run: dict[str, Any]) -> dict[str, float]:
-        out: dict[str, float] = {}
+    def _extract_rule_metadata(run: dict[str, Any]) -> tuple[dict[str, float], dict[str, str]]:
+        severities: dict[str, float] = {}
+        levels: dict[str, str] = {}
         tool = run.get("tool")
         driver = tool.get("driver") if isinstance(tool, dict) else None
         rules = driver.get("rules") if isinstance(driver, dict) else None
         if not isinstance(rules, list):
-            return out
+            return severities, levels
         for rule in rules:
             if not isinstance(rule, dict):
                 continue
             rule_id = rule.get("id")
+            if not isinstance(rule_id, str):
+                continue
             props = rule.get("properties")
-            if isinstance(rule_id, str) and isinstance(props, dict):
-                raw_score = props.get("security-severity")
-                if raw_score is not None:
-                    try:
-                        out[rule_id] = float(raw_score)
-                    except (TypeError, ValueError):
-                        continue
-        return out
+            if isinstance(props, dict):
+                score = _parse_finite_float(props.get("security-severity"))
+                if score is not None:
+                    severities[rule_id] = score
+            default_cfg = rule.get("defaultConfiguration")
+            if isinstance(default_cfg, dict) and isinstance(default_cfg.get("level"), str):
+                levels[rule_id] = default_cfg["level"]
+        return severities, levels
 
 
 class BuildAibomUseCase:
@@ -115,25 +121,29 @@ class BuildAibomUseCase:
     ) -> dict[str, Any]:
         service = str(manifest.get("service", "unknown-ai-service"))
         tier = str(manifest.get("eu_ai_act_transparency_tier", "limited-risk-article-50"))
-        models = manifest.get("models", [])
-        ml_libs = manifest.get("ml_libraries", [])
-        prompts = manifest.get("prompts", [])
+        models = manifest.get("models")
+        ml_libs = manifest.get("ml_libraries")
+        prompts = manifest.get("prompts")
 
         components: list[dict[str, Any]] = []
-        for model in models:
-            if isinstance(model, dict) and model.get("name"):
-                components.append(
-                    {
-                        "type": "machine-learning-model",
-                        "name": str(model["name"]),
-                        "supplier": {"name": str(model.get("provider", "unknown"))},
-                        "description": str(model.get("purpose", "")),
-                        "licenses": [{"license": {"name": str(model.get("license", "UNKNOWN"))}}],
-                    }
-                )
-        for lib in ml_libs:
-            if isinstance(lib, str) and lib.strip():
-                components.append({"type": "library", "name": lib.strip()})
+        if isinstance(models, list):
+            for model in models:
+                if isinstance(model, dict) and model.get("name"):
+                    components.append(
+                        {
+                            "type": "machine-learning-model",
+                            "name": str(model["name"]),
+                            "supplier": {"name": str(model.get("provider", "unknown"))},
+                            "description": str(model.get("purpose", "")),
+                            "licenses": [
+                                {"license": {"name": str(model.get("license", "UNKNOWN"))}}
+                            ],
+                        }
+                    )
+        if isinstance(ml_libs, list):
+            for lib in ml_libs:
+                if isinstance(lib, str) and lib.strip():
+                    components.append({"type": "library", "name": lib.strip()})
 
         effective_hashes = list(prompt_hashes or [])
         if not effective_hashes and isinstance(prompts, list):
@@ -190,32 +200,51 @@ class GenerateCraEvidenceUseCase:
         certificate_identity: str,
         rekor_log_id: str | None,
         signature_verified: bool,
-        semgrep_sarif: dict[str, Any],
-        checkov_sarif: dict[str, Any],
-        trivy_sarif: dict[str, Any],
+        semgrep_sarif: dict[str, Any] | None,
+        checkov_sarif: dict[str, Any] | None,
+        trivy_sarif: dict[str, Any] | None,
         released_at: datetime | None = None,
     ) -> dict[str, Any]:
         sbom_doc = json.loads(sbom_bytes.decode("utf-8"))
-        spec_ver = str(sbom_doc.get("specVersion", "1.6"))
+        if not isinstance(sbom_doc, dict) or sbom_doc.get("bomFormat") != "CycloneDX":
+            raise ValueError("SBOM document must be a JSON object with bomFormat == 'CycloneDX'")
+        raw_components = sbom_doc.get("components")
+        if raw_components is None:
+            components_list: list[Any] = []
+        elif isinstance(raw_components, list):
+            components_list = raw_components
+        else:
+            raise ValueError("SBOM 'components' field must be a JSON array or null")
+
+        spec_ver = str(sbom_doc.get("specVersion", ""))
         sbom_meta = SbomMetadata(
-            spec_version=spec_ver if spec_ver in {"1.5", "1.6"} else "1.6",
+            spec_version=spec_ver,
             sha256=hashlib.sha256(sbom_bytes).hexdigest(),
-            component_count=len(sbom_doc.get("components", [])),
+            component_count=len(components_list),
         )
 
         aibom_meta: AibomMetadata | None = None
         if aibom_bytes is not None:
             aibom_doc = json.loads(aibom_bytes.decode("utf-8"))
+            if not isinstance(aibom_doc, dict) or aibom_doc.get("bomFormat") != "CycloneDX":
+                raise ValueError("AIBOM must be a JSON object with bomFormat == 'CycloneDX'")
+            ai_components = aibom_doc.get("components")
             models = tuple(
                 str(c["name"])
-                for c in aibom_doc.get("components", [])
-                if isinstance(c, dict) and c.get("type") == "machine-learning-model"
+                for c in (ai_components if isinstance(ai_components, list) else [])
+                if isinstance(c, dict)
+                and c.get("type") == "machine-learning-model"
+                and isinstance(c.get("name"), str)
+                and c["name"].strip()
             )
-            props = aibom_doc.get("metadata", {}).get("properties", [])
+            metadata = aibom_doc.get("metadata")
+            props = metadata.get("properties") if isinstance(metadata, dict) else None
             prompt_hashes = tuple(
                 str(p["value"])
-                for p in props
-                if isinstance(p, dict) and p.get("name") == "ai.prompt.sha256"
+                for p in (props if isinstance(props, list) else [])
+                if isinstance(p, dict)
+                and p.get("name") == "ai.prompt.sha256"
+                and isinstance(p.get("value"), str)
             )
             aibom_meta = AibomMetadata(
                 sha256=hashlib.sha256(aibom_bytes).hexdigest(),
@@ -224,6 +253,9 @@ class GenerateCraEvidenceUseCase:
             )
 
         sarif_parser = ParseSarifSummaryUseCase()
+        sarif_generated = all(
+            doc is not None for doc in (semgrep_sarif, checkov_sarif, trivy_sarif)
+        )
         bundle = CraEvidenceBundle(
             product_name=product_name,
             release_version=release_version,
@@ -239,9 +271,10 @@ class GenerateCraEvidenceUseCase:
             certificate_identity=certificate_identity,
             rekor_log_id=rekor_log_id,
             signature_verified=signature_verified,
-            semgrep=sarif_parser.execute(semgrep_sarif),
-            checkov=sarif_parser.execute(checkov_sarif),
-            trivy=sarif_parser.execute(trivy_sarif),
+            sarif_generated=sarif_generated,
+            semgrep=sarif_parser.execute(semgrep_sarif or {"runs": []}),
+            checkov=sarif_parser.execute(checkov_sarif or {"runs": []}),
+            trivy=sarif_parser.execute(trivy_sarif or {"runs": []}),
         )
         evidence = bundle.to_dict()
         errors = self._validator.validate(evidence)

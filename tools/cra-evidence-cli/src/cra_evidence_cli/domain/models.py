@@ -11,6 +11,7 @@ from typing import Any
 _SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
 _OCI_DIGEST_RE = re.compile(r"^sha256:[a-f0-9]{64}$")
 _SEMVER_RE = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$")
+_ALLOWED_PLATFORMS = frozenset({"linux/amd64", "linux/arm64"})
 
 
 def add_calendar_months(start: datetime, months: int) -> datetime:
@@ -115,17 +116,27 @@ class CraEvidenceBundle:
     certificate_identity: str
     rekor_log_id: str | None
     signature_verified: bool
+    sarif_generated: bool
     semgrep: ScanSummary
     checkov: ScanSummary
     trivy: ScanSummary
 
     def __post_init__(self) -> None:
+        if not (2 <= len(self.product_name.strip()) <= 120):
+            raise ValueError("product_name must be between 2 and 120 characters")
         if not _SEMVER_RE.match(self.release_version):
             raise ValueError(f"Invalid semantic release_version: {self.release_version!r}")
+        if self.released_at.tzinfo is None or self.released_at.utcoffset() is None:
+            raise ValueError("released_at must be timezone-aware")
+        if not (1 <= self.support_months <= 120):
+            raise ValueError("support_months must be between 1 and 120")
         if not _OCI_DIGEST_RE.match(self.digest):
             raise ValueError(f"Invalid OCI digest: {self.digest!r}")
         if not self.platforms:
             raise ValueError("platforms must contain at least one architecture")
+        unsupported = sorted(set(self.platforms) - _ALLOWED_PLATFORMS)
+        if unsupported:
+            raise ValueError(f"Unsupported platform(s): {', '.join(unsupported)}")
 
     def to_dict(self) -> dict[str, Any]:
         released_utc = self.released_at.astimezone(UTC)
@@ -157,7 +168,7 @@ class CraEvidenceBundle:
             "sbom": self.sbom.to_dict(),
             "signature": sig,
             "security_scans": {
-                "sarif_generated": True,
+                "sarif_generated": self.sarif_generated,
                 "semgrep": self.semgrep.to_dict(),
                 "checkov": self.checkov.to_dict(),
                 "trivy": self.trivy.to_dict(),
