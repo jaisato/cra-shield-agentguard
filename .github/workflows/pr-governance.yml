@@ -89,8 +89,10 @@ jobs:
         run: docker compose --env-file .env.example config > /dev/null
       - name: Build mcp-server Docker image
         run: docker build ./services/mcp-server
-      - name: Build target-agent Docker image
+      - name: Build target-agent Docker image (hardened)
         run: docker build ./services/target-agent
+      - name: Build target-agent baseline Docker image (comparison fixture)
+        run: docker build -f ./services/target-agent/Dockerfile.baseline ./services/target-agent
 
   secret-scan:
     runs-on: ubuntu-latest

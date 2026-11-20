@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
@@ -14,7 +17,6 @@ from target_agent.domain.exceptions import (
     PolicyBlockedError,
     ToolGatewayError,
 )
-from target_agent.infrastructure.aibom import load_aibom_manifest
 from target_agent.infrastructure.container import TargetAgentContainer, build_container
 
 
@@ -40,15 +42,29 @@ def _extract_bearer(authorization: str | None) -> str | None:
 def create_app(container: TargetAgentContainer | None = None) -> FastAPI:
     """Build the FastAPI application bound to the Target Agent composition root."""
     ctx = container or build_container()
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            ctx.close()
+
     app = FastAPI(
         title="CRA-Shield Target Compliance Agent",
         version="0.1.0",
         docs_url="/docs",
+        lifespan=_lifespan,
     )
 
     @app.get("/healthz")
-    def healthz() -> dict[str, str]:
-        return {"status": "ok", "service": "target-agent", "default_mode": ctx.default_mode}
+    def healthz() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "target-agent",
+            "default_mode": ctx.default_mode.value,
+            "allow_baseline": ctx.allow_baseline,
+        }
 
     @app.get("/readyz")
     def readyz() -> dict[str, str]:
@@ -59,7 +75,7 @@ def create_app(container: TargetAgentContainer | None = None) -> FastAPI:
 
     @app.get("/aibom")
     def get_aibom() -> dict[str, Any]:
-        return load_aibom_manifest(ctx.aibom_manifest_path, ctx.system_context)
+        return copy.deepcopy(ctx.aibom_data)
 
     @app.get("/capabilities")
     def get_capabilities(
@@ -70,9 +86,10 @@ def create_app(container: TargetAgentContainer | None = None) -> FastAPI:
         authorization: str | None = Header(default=None),
         x_agent_identity: str | None = Header(default=None),
     ) -> dict[str, Any]:
+        effective_mode = mode if mode is not None else ctx.default_mode.value
         try:
             dto = ctx.inspect_capabilities.execute(
-                mode=mode or ctx.default_mode,
+                mode=effective_mode,
                 session_id=session_id,
                 agent_id=agent_id,
                 user_role=user_role,
@@ -101,10 +118,11 @@ def create_app(container: TargetAgentContainer | None = None) -> FastAPI:
         authorization: str | None = Header(default=None),
         x_agent_identity: str | None = Header(default=None),
     ) -> dict[str, Any]:
+        effective_mode = payload.mode if payload.mode is not None else ctx.default_mode.value
         cmd = AgentTurnCommand(
             prompt=payload.prompt,
             session_id=payload.session_id,
-            mode=payload.mode or ctx.default_mode,
+            mode=effective_mode,
             agent_id=payload.agent_id,
             user_role=payload.user_role,
             user_token=_extract_bearer(authorization),
@@ -114,6 +132,11 @@ def create_app(container: TargetAgentContainer | None = None) -> FastAPI:
             result = ctx.execute_turn.execute(cmd)
         except InvalidPromptError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PolicyBlockedError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail={"owasp_code": exc.owasp_code, "reason": exc.reason},
+            ) from exc
         except DailyQuotaExceededError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
         except ToolGatewayError as exc:

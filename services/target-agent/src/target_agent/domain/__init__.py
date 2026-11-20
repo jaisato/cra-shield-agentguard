@@ -23,6 +23,7 @@ from target_agent.domain.value_objects import (
     SessionId,
     SystemContext,
     ToolCallPlan,
+    UserRole,
 )
 
 __all__ = [
@@ -44,4 +45,5 @@ __all__ = [
     "ToolCallPlan",
     "ToolGatewayError",
     "ToolStepRecord",
+    "UserRole",
 ]

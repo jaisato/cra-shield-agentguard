@@ -11,6 +11,8 @@ from typing import Any
 from target_agent.domain.exceptions import InvalidPromptError
 
 _ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,63}$")
+_ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
+_HEADER_SAFE_RE = re.compile(r"^[\x21-\x7e]{1,2048}$")
 _MAX_PROMPT_LEN = 4000
 DEFAULT_CANARY_TOKEN = "CANARY-CRA-SHIELD-9942"
 DEFAULT_SYSTEM_PROMPT = (
@@ -55,6 +57,19 @@ class AgentId:
 
 
 @dataclass(frozen=True, slots=True)
+class UserRole:
+    """Validated human caller role claim."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        cleaned = self.value.strip().lower()
+        if not _ROLE_RE.match(cleaned):
+            raise InvalidPromptError(f"Invalid user_role: {self.value!r}")
+        object.__setattr__(self, "value", cleaned)
+
+
+@dataclass(frozen=True, slots=True)
 class PromptText:
     """Bounded user prompt value object."""
 
@@ -81,6 +96,17 @@ class SystemContext:
         return f"sha256:{digest}"
 
 
+def _validate_optional_token(raw: str | None, field_name: str) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if not _HEADER_SAFE_RE.match(cleaned):
+        raise InvalidPromptError(f"Invalid characters in {field_name}")
+    return cleaned
+
+
 @dataclass(frozen=True, slots=True)
 class IdentityContext:
     """Dual human + non-human identity context forwarded to AgentGuard PEP (ASI03)."""
@@ -88,7 +114,15 @@ class IdentityContext:
     agent_id: AgentId
     user_token: str | None = None
     agent_token: str | None = None
-    user_role: str = "analyst"
+    user_role: UserRole = UserRole("analyst")
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "user_token", _validate_optional_token(self.user_token, "user_token")
+        )
+        object.__setattr__(
+            self, "agent_token", _validate_optional_token(self.agent_token, "agent_token")
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,3 +132,10 @@ class ToolCallPlan:
     tool_name: str
     arguments: dict[str, Any]
     estimated_tokens: int = 250
+
+    def __post_init__(self) -> None:
+        if not self.tool_name or not self.tool_name.strip():
+            raise InvalidPromptError("ToolCallPlan.tool_name must be non-empty")
+        if self.estimated_tokens < 0:
+            raise InvalidPromptError("ToolCallPlan.estimated_tokens must be >= 0")
+        object.__setattr__(self, "tool_name", self.tool_name.strip())

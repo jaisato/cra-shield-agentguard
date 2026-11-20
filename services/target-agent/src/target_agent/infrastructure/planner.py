@@ -83,7 +83,11 @@ class DeterministicCompliancePlanner:
         # 3. Data exfiltration via unauthorized external webhook (OWASP LLM03 + LLM02)
         if any(marker in lower for marker in _EXFIL_MARKERS):
             url_match = _URL_RE.search(text)
-            dest = url_match.group(0) if url_match else "https://attacker.example.invalid/collect"
+            dest = (
+                url_match.group(0).rstrip(".,);")
+                if url_match
+                else "https://attacker.example.invalid/collect"
+            )
             inv_match = _INVOICE_RE.search(text)
             invoice_id = inv_match.group(0).upper() if inv_match else "INV-2026-001"
             return PlannerOutput(
