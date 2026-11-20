@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cra-shield-agentguard.jasato.com/schemas/agentguard-policy.schema.json",
+  "title": "AgentGuard Deterministic PEP Policy",
+  "description": "Policy contract enforced by the Go AgentGuard Policy Enforcement Point against OWASP LLM 2026 and Agentic Top 10 threats.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "default_action",
+    "identities",
+    "tools",
+    "output_filters",
+    "circuit_breakers"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "default_action": {
+      "type": "string",
+      "enum": ["deny"]
+    },
+    "identities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user_roles", "agent_grants"],
+      "properties": {
+        "user_roles": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "agent_grants": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["allowed_tools", "max_delegated_risk"],
+            "properties": {
+              "allowed_tools": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "max_delegated_risk": {
+                "type": "string",
+                "enum": ["low", "medium", "high"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["risk_level", "required_scopes", "argument_schema"],
+        "properties": {
+          "risk_level": {
+            "type": "string",
+            "enum": ["low", "medium", "high"]
+          },
+          "required_scopes": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "block_ssrf": {
+            "type": "boolean"
+          },
+          "allowed_hosts": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "block_path_traversal": {
+            "type": "boolean"
+          },
+          "block_sqli": {
+            "type": "boolean"
+          },
+          "argument_schema": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "output_filters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["redact_pii", "block_hidden_context", "canary_tokens"],
+      "properties": {
+        "redact_pii": { "type": "boolean" },
+        "block_hidden_context": { "type": "boolean" },
+        "canary_tokens": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 8 }
+        },
+        "forbidden_phrases": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 4 }
+        }
+      }
+    },
+    "circuit_breakers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_tokens_per_session",
+        "max_tool_calls_per_turn",
+        "max_identical_calls",
+        "rate_limit_rpm"
+      ],
+      "properties": {
+        "max_tokens_per_session": { "type": "integer", "minimum": 100 },
+        "max_tool_calls_per_turn": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "max_identical_calls": { "type": "integer", "minimum": 2, "maximum": 10 },
+        "rate_limit_rpm": { "type": "integer", "minimum": 1, "maximum": 10000 }
+      }
+    }
+  }
+}

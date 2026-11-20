@@ -1,0 +1,59 @@
+# Local WSL2 Ubuntu & Native Docker Development Stack
+# Microservices plug into this compose file progressively across Phases 1-4.
+# Production Hetzner + Cloudflare overlay lives in infra/deploy-hetzner/docker-compose.prod.yml.
+
+name: cra-shield-agentguard
+
+networks:
+  edge_net:
+    driver: bridge
+  internal_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+
+services:
+  postgres:
+    image: postgres:16.8-alpine
+    container_name: cra-postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cra_shield}
+      POSTGRES_USER: ${POSTGRES_USER:-cra_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cra_dev_password_change_me}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cra_admin} -d ${POSTGRES_DB:-cra_shield}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: cra-redis
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s

@@ -1,0 +1,27 @@
+SHELL := /bin/bash
+.PHONY: help dev down logs compose-config test test-contracts lint coverage
+
+help: ## Display available development and verification commands
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
+
+dev: ## Start local WSL2 native Docker Compose stack
+	docker compose up -d --build
+
+down: ## Stop local Docker Compose stack
+	docker compose down
+
+logs: ## Tail local Docker Compose logs
+	docker compose logs -f
+
+compose-config: ## Validate Docker Compose syntax and environment interpolation
+	docker compose --env-file .env.example config > /dev/null
+
+test-contracts: ## Run foundational contract schema and environment tests (>=95% coverage)
+	cd tests/contracts && uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
+
+lint: ## Run linters across active services and contract suites
+	cd tests/contracts && uv run ruff check src tests
+
+test: test-contracts ## Run all service test suites with >=95% coverage gates
+
+coverage: test ## Verify >=95% coverage threshold across the entire repository

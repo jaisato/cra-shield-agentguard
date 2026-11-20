@@ -1,12 +1,11 @@
 # Environment & secrets
 .env
-.env.local
-.env.prod
-.env.*.local
+.env.*
+!.env.example
+!.env.prod.example
 *.pem
 *.key
 *.crt
-!schemas/*.json
 
 # Python / uv
 __pycache__/
