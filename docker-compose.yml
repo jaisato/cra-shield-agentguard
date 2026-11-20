@@ -84,3 +84,40 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
+
+  target-agent:
+    build:
+      context: ./services/target-agent
+      dockerfile: Dockerfile
+    container_name: cra-target-agent
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TARGET_AGENT_PORT: 8002
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      AGENT_MODE: ${AGENT_MODE:-baseline}
+      ALLOW_BASELINE_MODE: ${ALLOW_BASELINE_MODE:-true}
+      MCP_DIRECT_URL: http://mcp-server:8001/mcp
+      AGENTGUARD_BASE_URL: http://agentguard:8080
+      LLM_PROVIDER: ${LLM_PROVIDER:-deterministic}
+      LLM_DAILY_REQUEST_CAP: ${LLM_DAILY_REQUEST_CAP:-200}
+    depends_on:
+      mcp-server:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${TARGET_AGENT_PORT:-8002}:8002"
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s

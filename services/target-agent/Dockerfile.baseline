@@ -1,0 +1,18 @@
+# Intentionally unhardened baseline container used ONLY for Phase 1C/3B
+# Checkov, Trivy, and Kyverno admission-denial comparison tests.
+# NEVER deploy this image in production.
+
+FROM python:3.12.9-slim-bookworm
+
+WORKDIR /app
+ENV PYTHONPATH=/app/src \
+    AGENT_MODE=baseline \
+    ALLOW_BASELINE_MODE=true
+
+COPY pyproject.toml uv.lock aibom-manifest.yaml ./
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
+RUN uv sync --locked --no-dev
+COPY src ./src
+
+EXPOSE 8002
+CMD ["/app/.venv/bin/python", "-m", "target_agent.infrastructure.main"]
