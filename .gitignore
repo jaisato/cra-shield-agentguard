@@ -1,0 +1,55 @@
+# Environment & secrets
+.env
+.env.local
+.env.prod
+.env.*.local
+*.pem
+*.key
+*.crt
+!schemas/*.json
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.egg-info/
+dist/
+build/
+
+# Go
+*.out
+*.prof
+*.test
+bin/
+
+# Node / TypeScript / Vite
+node_modules/
+apps/posture-console/dist/
+apps/posture-console/coverage/
+*.tsbuildinfo
+
+# Databases & local volumes
+*.db
+*.sqlite
+*.sqlite3
+.data/
+
+# Security / scan temporary outputs (committed reports live in evals/reports/ and benchmarks/)
+*.sarif.tmp
+sbom.tmp.json
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
