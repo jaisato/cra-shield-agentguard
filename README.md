@@ -63,7 +63,7 @@ flowchart TD
 cp .env.example .env
 make dev          # Starts local Docker Compose stack (PostgreSQL, Redis, and active services)
 make test         # Runs unit/contract tests with >=95% coverage gates
-make compose-config # Validates local and production Docker Compose configs
+make compose-config # Validates local Docker Compose syntax and env interpolation
 ```
 
 ---
@@ -87,4 +87,4 @@ make compose-config # Validates local and production Docker Compose configs
 
 - [SPEC.md](SPEC.md) — Architectural blueprint, Bounded Context contracts, DDD/Hexagonal rules, and security invariants.
 - [schemas/](schemas/) — Versioned JSON Schemas for `cra-evidence.json` and `AgentGuard` policies.
-- [docs/adr/](docs/adr/) — Mandatory MADR Architecture Decision Records (added in Phase 4C).
+- `docs/adr/` — Mandatory MADR Architecture Decision Records (added in Phase 4C).

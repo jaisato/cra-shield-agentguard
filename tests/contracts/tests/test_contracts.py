@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from jsonschema.exceptions import SchemaError
 
 from contracts_validator import (
     load_env_file,
@@ -101,7 +102,9 @@ def _valid_agentguard_policy() -> dict:
                 "risk_level": "low",
                 "required_scopes": ["kb:read"],
                 "block_ssrf": True,
+                "allowed_hosts": ["api.internal.local"],
                 "block_path_traversal": True,
+                "block_sqli": True,
                 "argument_schema": {
                     "type": "object",
                     "required": ["query"],
@@ -124,51 +127,96 @@ def _valid_agentguard_policy() -> dict:
     }
 
 
-def test_cra_evidence_schema_accepts_valid_payload() -> None:
+def test_cra_evidence_schema_accepts_valid_ai_and_non_ai_payloads() -> None:
     schema = load_json_schema(SCHEMAS_DIR / "cra-evidence.schema.json")
-    errors = validate_against_schema(_valid_cra_evidence(), schema)
-    assert errors == []
+    assert validate_against_schema(_valid_cra_evidence(), schema) == []
+
+    non_ai_payload = _valid_cra_evidence()
+    del non_ai_payload["aibom"]
+    assert validate_against_schema(non_ai_payload, schema) == []
 
 
-def test_cra_evidence_schema_rejects_invalid_digest_and_extra_field() -> None:
+def test_cra_evidence_schema_rejects_invalid_formats_and_duplicates() -> None:
     schema = load_json_schema(SCHEMAS_DIR / "cra-evidence.schema.json")
     payload = _valid_cra_evidence()
+    payload["released_at"] = "not-a-timestamp"
+    payload["support_period"]["contact_email"] = "not-an-email"
+    payload["signature"]["oidc_issuer"] = "://not-a-uri"
     payload["artifact"]["digest"] = "not-a-sha256"
+    payload["artifact"]["platforms"] = ["linux/amd64", "linux/amd64"]
     payload["unexpected_key"] = "forbidden"
+
     errors = validate_against_schema(payload, schema)
-    assert len(errors) == 2
+    assert len(errors) == 6
+    assert any("date-time" in err for err in errors)
+    assert any("email" in err for err in errors)
+    assert any("uri" in err for err in errors)
+
+
+def test_load_json_schema_rejects_invalid_schema(tmp_path: Path) -> None:
+    bad_schema = tmp_path / "bad.schema.json"
+    bad_schema.write_text('{"type": 123}', encoding="utf-8")
+    with pytest.raises(SchemaError):
+        load_json_schema(bad_schema)
 
 
 def test_agentguard_policy_schema_accepts_valid_payload() -> None:
     schema = load_json_schema(SCHEMAS_DIR / "agentguard-policy.schema.json")
-    errors = validate_against_schema(_valid_agentguard_policy(), schema)
-    assert errors == []
+    assert validate_against_schema(_valid_agentguard_policy(), schema) == []
 
 
-def test_agentguard_policy_schema_enforces_default_deny() -> None:
+def test_agentguard_policy_schema_enforces_default_deny_and_boundaries() -> None:
     schema = load_json_schema(SCHEMAS_DIR / "agentguard-policy.schema.json")
     payload = _valid_agentguard_policy()
     payload["default_action"] = "allow"
+    payload["circuit_breakers"]["max_tokens_per_session"] = 10
+    payload["tools"]["search_kb_docs"]["risk_level"] = "critical"
+    payload["extra_field"] = True
+
     errors = validate_against_schema(payload, schema)
-    assert len(errors) == 1
-    assert "'deny'" in errors[0]
+    assert len(errors) == 4
+    assert any("'deny'" in err for err in errors)
 
 
-def test_env_templates_define_required_keys_and_prod_domain() -> None:
+def test_env_templates_define_required_keys_and_prod_hygiene() -> None:
     local_env = load_env_file(REPO_ROOT / ".env.example")
     prod_env = load_env_file(REPO_ROOT / ".env.prod.example")
 
     assert validate_env_keys(local_env, REQUIRED_COMMON_ENV_KEYS) == []
-    assert validate_env_keys(prod_env, REQUIRED_COMMON_ENV_KEYS | {"CLOUDFLARE_TUNNEL_TOKEN"}) == []
+    assert (
+        validate_env_keys(
+            prod_env,
+            REQUIRED_COMMON_ENV_KEYS | {"CLOUDFLARE_TUNNEL_TOKEN", "REDIS_PASSWORD", "IMAGE_TAG"},
+        )
+        == []
+    )
+    assert prod_env["APP_ENV"] == "production"
     assert prod_env["APP_DOMAIN"] == "cra-shield-agentguard.jasato.com"
     assert prod_env["PUBLIC_BASE_URL"] == "https://cra-shield-agentguard.jasato.com"
+    assert prod_env["IMAGE_TAG"] != "latest"
+    assert all("dev-only" not in v and "cra_dev_password" not in v for v in prod_env.values())
 
 
-def test_load_env_file_rejects_malformed_line(tmp_path: Path) -> None:
-    bad_env = tmp_path / ".env.bad"
-    bad_env.write_text("VALID=1\nINVALID_LINE_WITHOUT_EQUALS\n", encoding="utf-8")
+def test_validate_env_keys_reports_sorted_missing_keys() -> None:
+    missing = validate_env_keys({"B_KEY": "1"}, {"C_KEY", "A_KEY", "B_KEY"})
+    assert missing == ["A_KEY", "C_KEY"]
+
+
+def test_load_env_file_rejects_malformed_empty_and_duplicate_keys(tmp_path: Path) -> None:
+    bad_line = tmp_path / ".env.bad"
+    bad_line.write_text("VALID=1\nINVALID_LINE_WITHOUT_EQUALS\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Malformed env line"):
-        load_env_file(bad_env)
+        load_env_file(bad_line)
+
+    empty_key = tmp_path / ".env.empty"
+    empty_key.write_text("=value\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Empty env key"):
+        load_env_file(empty_key)
+
+    dup_key = tmp_path / ".env.dup"
+    dup_key.write_text("FOO=1\nFOO=2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate env key"):
+        load_env_file(dup_key)
 
 
 def test_docker_compose_meets_security_baseline() -> None:
@@ -184,18 +232,22 @@ def test_load_yaml_file_rejects_non_mapping(tmp_path: Path) -> None:
         load_yaml_file(bad_yaml)
 
 
-def test_compose_security_validator_catches_missing_controls() -> None:
+def test_compose_security_validator_catches_missing_and_weak_controls() -> None:
     assert validate_compose_security_baseline({}) == [
         "docker-compose must define at least one service"
     ]
     bad_compose = {
         "services": {
             "broken_entry": "not-a-dict",
-            "insecure_svc": {"image": "alpine:3.20"},
+            "null_sec_opt": {"security_opt": None, "healthcheck": {}},
+            "string_sec_opt": {
+                "security_opt": "no-new-privileges:true",
+                "healthcheck": {"test": ["CMD", "true"], "disable": True},
+            },
         }
     }
     violations = validate_compose_security_baseline(bad_compose)
-    assert len(violations) == 3
+    assert len(violations) == 5
     assert any("must be a mapping" in v for v in violations)
-    assert any("no-new-privileges:true" in v for v in violations)
-    assert any("missing healthcheck" in v for v in violations)
+    assert sum("no-new-privileges:true" in v for v in violations) == 2
+    assert sum("missing active healthcheck" in v for v in violations) == 2

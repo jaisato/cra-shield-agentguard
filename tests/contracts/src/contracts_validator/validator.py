@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator
 
 
 def load_json_schema(path: Path) -> dict[str, Any]:
@@ -18,14 +18,17 @@ def load_json_schema(path: Path) -> dict[str, Any]:
 
 
 def validate_against_schema(payload: dict[str, Any], schema: dict[str, Any]) -> list[str]:
-    """Validate a dictionary against a JSON Schema and return sorted error messages."""
-    validator = Draft202012Validator(schema, format_checker=FormatChecker())
-    errors = sorted(validator.iter_errors(payload), key=lambda err: list(err.path))
+    """Validate a dictionary against a JSON Schema with format checks and deterministic ordering."""
+    validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    errors = sorted(
+        validator.iter_errors(payload),
+        key=lambda err: ([str(segment) for segment in err.path], err.message),
+    )
     return [err.message for err in errors]
 
 
 def load_env_file(path: Path) -> dict[str, str]:
-    """Parse key=value pairs from a dotenv template, ignoring comments and blank lines."""
+    """Parse key=value pairs from a dotenv template, rejecting empty or duplicate keys."""
     values: dict[str, str] = {}
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -34,7 +37,12 @@ def load_env_file(path: Path) -> dict[str, str]:
         if "=" not in line:
             raise ValueError(f"Malformed env line without '=': {line}")
         key, value = line.split("=", 1)
-        values[key.strip()] = value.strip()
+        clean_key = key.strip()
+        if not clean_key:
+            raise ValueError(f"Empty env key in line: {line}")
+        if clean_key in values:
+            raise ValueError(f"Duplicate env key: {clean_key}")
+        values[clean_key] = value.strip()
     return values
 
 
@@ -52,7 +60,7 @@ def load_yaml_file(path: Path) -> dict[str, Any]:
 
 
 def validate_compose_security_baseline(compose_data: dict[str, Any]) -> list[str]:
-    """Ensure every Docker Compose service declares healthcheck and no-new-privileges."""
+    """Ensure every Docker Compose service declares active healthcheck and no-new-privileges."""
     violations: list[str] = []
     services = compose_data.get("services")
     if not isinstance(services, dict) or not services:
@@ -62,11 +70,16 @@ def validate_compose_security_baseline(compose_data: dict[str, Any]) -> list[str
         if not isinstance(config, dict):
             violations.append(f"service '{service_name}' configuration must be a mapping")
             continue
-        sec_opts = config.get("security_opt", [])
-        if "no-new-privileges:true" not in sec_opts:
+        sec_opts = config.get("security_opt")
+        if not isinstance(sec_opts, list) or "no-new-privileges:true" not in sec_opts:
             violations.append(
                 f"service '{service_name}' missing security_opt 'no-new-privileges:true'"
             )
-        if "healthcheck" not in config:
-            violations.append(f"service '{service_name}' missing healthcheck")
+        healthcheck = config.get("healthcheck")
+        if (
+            not isinstance(healthcheck, dict)
+            or not healthcheck.get("test")
+            or healthcheck.get("disable", False)
+        ):
+            violations.append(f"service '{service_name}' missing active healthcheck")
     return violations

@@ -75,7 +75,15 @@
           "block_ssrf": {
             "type": "boolean"
           },
+          "allowed_hosts": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
           "block_path_traversal": {
+            "type": "boolean"
+          },
+          "block_sqli": {
             "type": "boolean"
           },
           "argument_schema": {

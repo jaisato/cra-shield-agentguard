@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Contract schema, environment, and compose baseline verification suite for CRA-Shield & AgentGuard"
 requires-python = ">=3.12"
 dependencies = [
-    "jsonschema>=4.23.0",
+    "jsonschema[format-nongpl]>=4.23.0",
     "pyyaml>=6.0.2",
 ]
 
