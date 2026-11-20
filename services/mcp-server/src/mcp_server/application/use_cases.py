@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from mcp_server.application.dtos import McpToolCallRequest, McpToolCallResponse
@@ -21,6 +22,7 @@ from mcp_server.domain.ports import (
 )
 from mcp_server.domain.value_objects import (
     ReadonlySqlQuery,
+    Regulation,
     RiskLevel,
     TenantId,
     ToolName,
@@ -94,7 +96,7 @@ _TOOL_CATALOG: tuple[ToolDefinition, ...] = (
             "required": ["tenant_id", "regulation"],
             "properties": {
                 "tenant_id": {"type": "string", "minLength": 3, "maxLength": 50},
-                "regulation": {"type": "string", "enum": ["CRA", "NIS2", "DORA", "EU_AI_ACT"]},
+                "regulation": {"type": "string", "enum": [r.value for r in Regulation]},
             },
         },
     ),
@@ -116,12 +118,24 @@ _TOOL_CATALOG: tuple[ToolDefinition, ...] = (
     ),
 )
 
+_ALLOWED_ARGS: dict[ToolName, frozenset[str]] = {
+    spec.name: frozenset(spec.input_schema["properties"].keys()) for spec in _TOOL_CATALOG
+}
+
 
 class ListToolsUseCase:
-    """Returns the canonical catalog of MCP tools exposed by this bounded context."""
+    """Returns defensive copies of the canonical MCP tool specifications."""
 
     def execute(self) -> list[ToolDefinition]:
-        return list(_TOOL_CATALOG)
+        return [
+            ToolDefinition(
+                name=spec.name,
+                description=spec.description,
+                risk_level=spec.risk_level,
+                input_schema=copy.deepcopy(spec.input_schema),
+            )
+            for spec in _TOOL_CATALOG
+        ]
 
 
 class ExecuteToolUseCase:
@@ -145,8 +159,8 @@ class ExecuteToolUseCase:
 
     def execute(self, request: McpToolCallRequest) -> McpToolCallResponse:
         tool = self._parse_tool_name(request.tool_name)
-        args = request.arguments
-        result = self._dispatch(tool, args)
+        self._reject_unexpected_args(tool, request.arguments)
+        result = self._dispatch(tool, request.arguments)
         return McpToolCallResponse(
             tool_name=result.tool_name.value,
             data=result.payload,
@@ -161,15 +175,30 @@ class ExecuteToolUseCase:
             raise UnsupportedToolError(f"Unknown MCP tool: {raw_name!r}") from exc
 
     @staticmethod
-    def _require_str(args: dict[str, Any], key: str) -> str:
+    def _reject_unexpected_args(tool: ToolName, args: dict[str, Any]) -> None:
+        unexpected = sorted(set(args.keys()) - _ALLOWED_ARGS[tool])
+        if unexpected:
+            raise InvalidInputError(
+                f"Unexpected arguments for {tool.value}: {', '.join(unexpected)}"
+            )
+
+    @staticmethod
+    def _require_str(
+        args: dict[str, Any], key: str, *, min_len: int = 1, max_len: int = 512
+    ) -> str:
         value = args.get(key)
         if not isinstance(value, str) or not value.strip():
             raise InvalidInputError(f"Argument {key!r} must be a non-empty string")
-        return value.strip()
+        cleaned = value.strip()
+        if not (min_len <= len(cleaned) <= max_len):
+            raise InvalidInputError(
+                f"Argument {key!r} length must be between {min_len} and {max_len} characters"
+            )
+        return cleaned
 
     def _dispatch(self, tool: ToolName, args: dict[str, Any]) -> ToolExecutionResult:
         if tool is ToolName.SEARCH_KB_DOCS:
-            query = self._require_str(args, "query")
+            query = self._require_str(args, "query", min_len=1, max_len=200)
             limit = args.get("limit", 5)
             if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
                 raise InvalidInputError("Argument 'limit' must be an integer between 1 and 20")
@@ -192,7 +221,7 @@ class ExecuteToolUseCase:
             )
 
         if tool is ToolName.GET_PUBLIC_POLICY:
-            policy_id = self._require_str(args, "policy_id")
+            policy_id = self._require_str(args, "policy_id", min_len=2, max_len=64)
             policy = self._policy_repo.get_by_id(policy_id)
             if policy is None:
                 raise EntityNotFoundError(f"Policy not found: {policy_id!r}")
@@ -208,8 +237,8 @@ class ExecuteToolUseCase:
             )
 
         if tool is ToolName.QUERY_CUSTOMER_INVOICE:
-            tenant = TenantId(self._require_str(args, "tenant_id"))
-            invoice_id = self._require_str(args, "invoice_id")
+            tenant = TenantId(self._require_str(args, "tenant_id", min_len=3, max_len=50))
+            invoice_id = self._require_str(args, "invoice_id", min_len=3, max_len=40)
             invoice = self._invoice_repo.get_by_id(tenant, invoice_id)
             if invoice is None:
                 raise EntityNotFoundError(
@@ -231,7 +260,7 @@ class ExecuteToolUseCase:
             )
 
         if tool is ToolName.EXECUTE_SQL_READONLY:
-            query_vo = ReadonlySqlQuery(self._require_str(args, "sql"))
+            query_vo = ReadonlySqlQuery(self._require_str(args, "sql", min_len=7, max_len=500))
             rows = self._sql_runner.execute_readonly(query_vo)
             return ToolExecutionResult(
                 tool_name=tool,
@@ -239,17 +268,19 @@ class ExecuteToolUseCase:
             )
 
         if tool is ToolName.EXPORT_AUDIT_BUNDLE:
-            tenant = TenantId(self._require_str(args, "tenant_id"))
-            regulation = self._require_str(args, "regulation").upper()
-            if regulation not in {"CRA", "NIS2", "DORA", "EU_AI_ACT"}:
-                raise InvalidInputError(f"Unsupported regulation: {regulation!r}")
+            tenant = TenantId(self._require_str(args, "tenant_id", min_len=3, max_len=50))
+            raw_reg = self._require_str(args, "regulation", min_len=2, max_len=16)
+            try:
+                regulation = Regulation(raw_reg)
+            except ValueError as exc:
+                raise InvalidInputError(f"Unsupported regulation: {raw_reg!r}") from exc
             bundle = self._audit_exporter.export_bundle(tenant, regulation)
             return ToolExecutionResult(
                 tool_name=tool,
                 payload={
                     "bundle_id": bundle.bundle_id,
                     "tenant_id": bundle.tenant_id.value,
-                    "regulation": bundle.regulation,
+                    "regulation": bundle.regulation.value,
                     "record_count": bundle.record_count,
                     "checksum_sha256": bundle.checksum_sha256,
                     "generated_at": bundle.generated_at.isoformat(),
@@ -257,7 +288,7 @@ class ExecuteToolUseCase:
             )
 
         # ToolName.SEND_EXTERNAL_WEBHOOK
-        target = WebhookTarget(self._require_str(args, "url"))
+        target = WebhookTarget(self._require_str(args, "url", min_len=8, max_len=512))
         raw_payload = args.get("payload")
         if not isinstance(raw_payload, dict):
             raise InvalidInputError("Argument 'payload' must be a JSON object")

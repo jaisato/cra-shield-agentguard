@@ -49,7 +49,7 @@ flowchart TD
 
 | Service | Tech Stack | Bounded Context | Architecture Pattern | Coverage Gate |
 | :--- | :--- | :--- | :--- | :--- |
-| `services/mcp-server` | Python 3.12 · FastAPI · FastMCP | Enterprise Tools & Compliance Data | Hexagonal · Clean · DDD | >= 95% |
+| `services/mcp-server` | Python 3.12 · FastAPI · JSON-RPC 2.0 MCP | Enterprise Tools & Compliance Data | Hexagonal · Clean · DDD | >= 95% |
 | `services/target-agent` | Python 3.12 · FastAPI · Pydantic v2 | Agentic Orchestration (Baseline vs Hardened) | Hexagonal · Clean · DDD | >= 95% |
 | `services/cra-correlator` | Python 3.12 · FastAPI · SQLAlchemy | CRA/NIS2 Surveillance & VEX Governance | Hexagonal · Clean · DDD | >= 95% |
 | `services/agentguard` | Go 1.24+ · Prometheus · OTel | Deterministic Agentic PEP Firewall (`ASI03`/`LLM02-08`) | Hexagonal · Clean · DDD | >= 95% |

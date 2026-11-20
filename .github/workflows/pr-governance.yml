@@ -72,6 +72,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate Docker Compose configuration
         run: docker compose --env-file .env.example config > /dev/null
+      - name: Build mcp-server Docker image
+        run: docker build ./services/mcp-server
 
   secret-scan:
     runs-on: ubuntu-latest

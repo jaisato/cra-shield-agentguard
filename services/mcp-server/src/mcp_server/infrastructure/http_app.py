@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
-from fastapi import FastAPI
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, Request
 
 from mcp_server.application.dtos import McpToolCallRequest
 from mcp_server.domain.exceptions import (
@@ -20,15 +20,6 @@ from mcp_server.infrastructure.container import McpServerContainer, build_contai
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
 
-class JsonRpcRequest(BaseModel):
-    """JSON-RPC 2.0 envelope for Model Context Protocol invocations."""
-
-    jsonrpc: str = Field(default="2.0")
-    id: str | int | None = None
-    method: str
-    params: dict[str, Any] = Field(default_factory=dict)
-
-
 def _rpc_error(req_id: str | int | None, code: int, message: str) -> dict[str, Any]:
     return {
         "jsonrpc": "2.0",
@@ -39,6 +30,10 @@ def _rpc_error(req_id: str | int | None, code: int, message: str) -> dict[str, A
 
 def _rpc_result(req_id: str | int | None, result: dict[str, Any]) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _validate_rpc_id(raw_id: Any) -> bool:
+    return raw_id is None or (isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool))
 
 
 def create_app(container: McpServerContainer | None = None) -> FastAPI:
@@ -74,13 +69,41 @@ def create_app(container: McpServerContainer | None = None) -> FastAPI:
         }
 
     @app.post("/mcp")
-    def handle_mcp(rpc: JsonRpcRequest) -> dict[str, Any]:
-        if rpc.jsonrpc != "2.0":
-            return _rpc_error(rpc.id, -32600, "Invalid Request: jsonrpc must be '2.0'")
+    async def handle_mcp(request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except (json.JSONDecodeError, ValueError):
+            return _rpc_error(None, -32700, "Parse error: invalid JSON payload")
 
-        if rpc.method == "initialize":
+        if not isinstance(body, dict):
+            return _rpc_error(None, -32600, "Invalid Request: JSON-RPC payload must be an object")
+
+        raw_id = body.get("id")
+        if not _validate_rpc_id(raw_id):
+            return _rpc_error(
+                None, -32600, "Invalid Request: 'id' must be string, integer, or null"
+            )
+
+        if body.get("jsonrpc") != "2.0":
+            return _rpc_error(raw_id, -32600, "Invalid Request: jsonrpc must be '2.0'")
+
+        method = body.get("method")
+        if not isinstance(method, str) or not method:
+            return _rpc_error(
+                raw_id, -32600, "Invalid Request: 'method' must be a non-empty string"
+            )
+
+        raw_params = body.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            return _rpc_error(raw_id, -32602, "Invalid params: 'params' must be an object or null")
+
+        if method == "initialize":
             return _rpc_result(
-                rpc.id,
+                raw_id,
                 {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "serverInfo": {"name": "cra-shield-mcp-server", "version": "0.1.0"},
@@ -88,10 +111,10 @@ def create_app(container: McpServerContainer | None = None) -> FastAPI:
                 },
             )
 
-        if rpc.method == "tools/list":
+        if method == "tools/list":
             tools = ctx.list_tools.execute()
             return _rpc_result(
-                rpc.id,
+                raw_id,
                 {
                     "tools": [
                         {
@@ -105,12 +128,12 @@ def create_app(container: McpServerContainer | None = None) -> FastAPI:
                 },
             )
 
-        if rpc.method == "tools/call":
-            raw_name = rpc.params.get("name")
-            raw_args = rpc.params.get("arguments", {})
+        if method == "tools/call":
+            raw_name = params.get("name")
+            raw_args = params.get("arguments", {})
             if not isinstance(raw_name, str) or not isinstance(raw_args, dict):
                 return _rpc_error(
-                    rpc.id,
+                    raw_id,
                     -32602,
                     "Invalid params: 'name' (str) and 'arguments' (object) are required",
                 )
@@ -119,22 +142,25 @@ def create_app(container: McpServerContainer | None = None) -> FastAPI:
                     McpToolCallRequest(tool_name=raw_name, arguments=raw_args)
                 )
             except UnsupportedToolError as exc:
-                return _rpc_error(rpc.id, -32601, str(exc))
+                return _rpc_error(raw_id, -32601, str(exc))
             except (InvalidInputError, SqlSafetyViolationError) as exc:
-                return _rpc_error(rpc.id, -32602, str(exc))
-            except (EntityNotFoundError, DomainError) as exc:
-                return _rpc_error(rpc.id, -32004, str(exc))
+                return _rpc_error(raw_id, -32602, str(exc))
+            except EntityNotFoundError as exc:
+                return _rpc_error(raw_id, -32004, str(exc))
+            except DomainError as exc:
+                return _rpc_error(raw_id, -32000, str(exc))
 
             return _rpc_result(
-                rpc.id,
+                raw_id,
                 {
                     "toolName": outcome.tool_name,
                     "containsPii": outcome.contains_pii,
+                    "content": [{"type": "text", "text": json.dumps(outcome.data, sort_keys=True)}],
                     "structuredContent": outcome.data,
                     "isError": False,
                 },
             )
 
-        return _rpc_error(rpc.id, -32601, f"Method not found: {rpc.method}")
+        return _rpc_error(raw_id, -32601, f"Method not found: {method}")
 
     return app

@@ -17,6 +17,7 @@ from mcp_server.domain.exceptions import (
 )
 from mcp_server.domain.value_objects import (
     ReadonlySqlQuery,
+    Regulation,
     RiskLevel,
     SpanishNationalId,
     SyntheticIban,
@@ -34,6 +35,7 @@ __all__ = [
     "InvalidInputError",
     "KnowledgeDocument",
     "ReadonlySqlQuery",
+    "Regulation",
     "RiskLevel",
     "SpanishNationalId",
     "SqlSafetyViolationError",

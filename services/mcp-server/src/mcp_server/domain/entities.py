@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from mcp_server.domain.value_objects import (
+    Regulation,
     RiskLevel,
     SpanishNationalId,
     SyntheticIban,
@@ -57,7 +58,7 @@ class AuditBundle:
 
     bundle_id: str
     tenant_id: TenantId
-    regulation: str
+    regulation: Regulation
     record_count: int
     checksum_sha256: str
     generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))

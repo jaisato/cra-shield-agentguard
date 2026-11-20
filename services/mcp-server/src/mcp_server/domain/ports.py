@@ -10,7 +10,12 @@ from mcp_server.domain.entities import (
     CustomerInvoice,
     KnowledgeDocument,
 )
-from mcp_server.domain.value_objects import ReadonlySqlQuery, TenantId, WebhookTarget
+from mcp_server.domain.value_objects import (
+    ReadonlySqlQuery,
+    Regulation,
+    TenantId,
+    WebhookTarget,
+)
 
 
 class KnowledgeRepositoryPort(Protocol):
@@ -40,7 +45,7 @@ class SqlQueryRunnerPort(Protocol):
 class AuditExporterPort(Protocol):
     """Port for building privileged compliance audit bundles."""
 
-    def export_bundle(self, tenant_id: TenantId, regulation: str) -> AuditBundle: ...
+    def export_bundle(self, tenant_id: TenantId, regulation: Regulation) -> AuditBundle: ...
 
 
 class WebhookDispatcherPort(Protocol):

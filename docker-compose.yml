@@ -65,8 +65,10 @@ services:
     container_name: cra-mcp-server
     restart: unless-stopped
     read_only: true
+    cap_drop:
+      - ALL
     tmpfs:
-      - /tmp
+      - /tmp:noexec,nosuid,size=16m
     security_opt:
       - no-new-privileges:true
     environment:
