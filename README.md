@@ -74,7 +74,7 @@ make compose-config # Validates local Docker Compose syntax and env interpolatio
 - [x] **Phase 1A (`PR #2`)**: `services/mcp-server` (Hexagonal + DDD, MCP JSON-RPC tools, synthetic EU datasets, >=95% cov).
 - [x] **Phase 1B (`PR #3`)**: `services/target-agent` (Hexagonal + DDD, baseline vs hardened modes, AIBOM manifest, >=95% cov).
 - [x] **Phase 1C (`PR #4`)**: Reusable GitHub Actions supply-chain pipeline (Semgrep, Checkov, Trivy, Syft SBOM/AIBOM, Cosign OIDC, `cra-evidence.json`, SARIF).
-- [ ] **Phase 2 (`PR #5`)**: `services/cra-correlator` (ENISA EUVD + OSV + CISA KEV resilient dual intel, CRA Art. 14 24h/72h/14d alerts, CycloneDX VEX, >=95% cov).
+- [x] **Phase 2 (`PR #5`)**: `services/cra-correlator` (ENISA EUVD + OSV + CISA KEV resilient dual intel, CRA Art. 14 24h/72h/14d alerts, CycloneDX VEX, >=95% cov).
 - [ ] **Phase 3A (`PR #6`)**: `services/agentguard` in Go (Hexagonal + DDD, `ASI03`, `LLM02`, `LLM03`, `LLM06`, `LLM08`, proxy latency p95 < 15 ms, >=95% cov).
 - [ ] **Phase 3B (`PR #7`)**: Kubernetes runtime containment (`kind`/k3s, Kyverno Cosign/SBOM/non-root admission policies, Falco eBPF rules & noise tuning).
 - [ ] **Phase 4A (`PR #8`)**: Continuous red-teaming with Garak & Promptfoo (>=100 probes, OWASP 2026 matrix ASR < 2%, FPR < 3%) & E2E benchmarks.
