@@ -351,7 +351,7 @@ def _rule_matches(
     if cond.startswith("spawned_process"):
         if ev.event_type != "spawned_process":
             return False
-        if "k8s.pod.label.app.kubernetes.io/name = agentguard" in cond:
+        if 'k8s.pod.label["app.kubernetes.io/name"] = agentguard' in cond:
             return ev.pod_app_label == "agentguard" and ev.proc_exepath != "/app/agentguard"
         if "cra_interactive_shells_and_lolbins" in cond:
             if ev.proc_name in lists.get("cra_interactive_shells_and_lolbins", set()):
@@ -361,11 +361,13 @@ def _rule_matches(
             return ev.proc_name in lists.get("cra_shell_binaries", set())
         return False
 
-    # Faithful Falco default open_read (fd.num>=0) vs custom cra_read_attempt (catches EACCES!)
+    # Faithful libsinsp semantics: fs.path.name is <NA> on failed syscalls (needs evt.arg.name)
     if cond.startswith(("open_read", "cra_read_attempt")):
         if ev.event_type != "open_read":
             return False
         if cond.startswith("open_read") and not ev.syscall_succeeded:
+            return False
+        if not ev.syscall_succeeded and "evt.arg.name" not in cond:
             return False
         if "cra_sensitive_credential_paths" in cond:
             sens = lists.get("cra_sensitive_credential_paths", set())
@@ -388,17 +390,19 @@ def _rule_matches(
             return False
         if cond.startswith("outbound") and (ev.is_rfc1918 or not ev.syscall_succeeded):
             return False
-        if "k8s.pod.label.app.kubernetes.io/name = mcp-server" in cond:
+        if 'k8s.pod.label["app.kubernetes.io/name"] = mcp-server' in cond:
             return ev.pod_app_label == "mcp-server"
         return True
 
-    # Faithful Falco open_write (fd.num>=0) vs custom tamper macro (catches EROFS)
+    # Faithful libsinsp semantics: fs.path.name is <NA> on EROFS (needs evt.arg.name/path)
     if cond.startswith(("open_write", "cra_write_or_tamper_intent")):
         if ev.event_type not in {"open_write", "tamper_meta"}:
             return False
         if cond.startswith("open_write") and (
             ev.event_type != "open_write" or not ev.syscall_succeeded
         ):
+            return False
+        if not ev.syscall_succeeded and ("evt.arg.name" not in cond or "evt.arg.path" not in cond):
             return False
         if "cra_immutable_app_prefixes" in cond:
             prefixes = tuple(lists.get("cra_immutable_app_prefixes", set()))

@@ -106,11 +106,15 @@ def _audit_network_policies(netpols: dict[str, dict[str, Any]]) -> list[str]:
         violations.append("Missing default-deny-all NetworkPolicy")
     else:
         spec = deny_all.get("spec") or {}
-        if spec.get("podSelector") != {} or set(spec.get("policyTypes") or []) != {
-            "Ingress",
-            "Egress",
-        }:
-            violations.append("default-deny-all must select {} for both Ingress and Egress")
+        if (
+            spec.get("podSelector") != {}
+            or set(spec.get("policyTypes") or []) != {"Ingress", "Egress"}
+            or spec.get("ingress")
+            or spec.get("egress")
+        ):
+            violations.append(
+                "default-deny-all must select {} for Ingress/Egress with no allow rules"
+            )
 
     ta_pol = netpols.get("target-agent-policy")
     if ta_pol is None:

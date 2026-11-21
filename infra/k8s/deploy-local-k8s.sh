@@ -64,34 +64,40 @@ helm upgrade --install falco falcosecurity/falco \
   --set-file "customRules.cra-shield-tuned\.yaml=${K8S_DIR}/falco/rules-tuned.yaml" \
   --wait
 
-echo "==> Applying CRA-Shield namespace, Zero-Trust NetworkPolicies, and Kyverno policies"
-kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/manifests/00-namespace.yaml"
-kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/manifests/02-network-policies.yaml"
-kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/kyverno/01-verify-cosign-signature.yaml"
-kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/kyverno/02-verify-sbom-attestation.yaml"
-kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/kyverno/03-enforce-non-root-restricted.yaml"
-
-assert_kyverno_rejected() {
+assert_admission_rejected() {
   local fixture_path="$1"
-  local expected_policy="$2"
+  local expected_regex="$2"
   local err_out=""
   if err_out=$(kubectl --context "${KUBE_CONTEXT}" apply --dry-run=server -f "${fixture_path}" 2>&1); then
     echo "FAIL: insecure fixture was unexpectedly admitted: ${fixture_path}" >&2
     exit 1
   fi
-  if ! grep -q "${expected_policy}" <<<"${err_out}"; then
-    echo "FAIL: fixture ${fixture_path} failed, but NOT due to expected Kyverno policy '${expected_policy}':" >&2
+  if ! grep -Eq "${expected_regex}" <<<"${err_out}"; then
+    echo "FAIL: fixture ${fixture_path} failed, but NOT due to expected admission rule '${expected_regex}':" >&2
     echo "${err_out}" >&2
     exit 1
   fi
-  echo "PASS: $(basename "${fixture_path}") rejected by ${expected_policy}"
+  echo "PASS: $(basename "${fixture_path}") rejected matching /${expected_regex}/"
 }
 
-echo "==> Running negative supply-chain & PSS Restricted admission tests (expect 100% Kyverno rejection)"
-assert_kyverno_rejected "${K8S_DIR}/kyverno/fixtures/bad-unsigned-ghcr-pod.yaml" "cra-shield-verify-cosign-signature"
-assert_kyverno_rejected "${K8S_DIR}/kyverno/fixtures/bad-unsigned-pod.yaml" "cra-shield-verify-cosign-signature"
-assert_kyverno_rejected "${K8S_DIR}/kyverno/fixtures/bad-root-pod.yaml" "cra-shield-enforce-restricted-security"
-assert_kyverno_rejected "${K8S_DIR}/kyverno/fixtures/bad-container-override-pod.yaml" "cra-shield-enforce-restricted-security"
-assert_kyverno_rejected "${K8S_DIR}/kyverno/fixtures/bad-mutable-tag-pod.yaml" "cra-shield-enforce-restricted-security"
+echo "==> Stage 1: Applying namespace, NetworkPolicies, and Kyverno Restricted Security (03)"
+kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/manifests/00-namespace.yaml"
+kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/manifests/02-network-policies.yaml"
+kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/kyverno/03-enforce-non-root-restricted.yaml"
 
-echo "All Kubernetes, Kyverno, and Falco controls verified successfully."
+# Stage 1 tests run BEFORE MutatingWebhook (01) so Kyverno 03 & built-in PSS Restricted are directly verified:
+# - bad-mutable-tag-pod passes built-in PSS Restricted, proving Kyverno 03 rejects mutable :latest tags
+# - bad-root-pod & bad-container-override-pod are rejected by built-in PSS Restricted or Kyverno 03
+assert_admission_rejected "${K8S_DIR}/kyverno/fixtures/bad-mutable-tag-pod.yaml" "cra-shield-enforce-restricted-security"
+assert_admission_rejected "${K8S_DIR}/kyverno/fixtures/bad-root-pod.yaml" "(cra-shield-enforce-restricted-security|violates PodSecurity)"
+assert_admission_rejected "${K8S_DIR}/kyverno/fixtures/bad-container-override-pod.yaml" "(cra-shield-enforce-restricted-security|violates PodSecurity)"
+
+echo "==> Stage 2: Applying Kyverno Cosign OIDC Signature (01) and CycloneDX SBOM Attestation (02)"
+kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/kyverno/01-verify-cosign-signature.yaml"
+kubectl --context "${KUBE_CONTEXT}" apply -f "${K8S_DIR}/kyverno/02-verify-sbom-attestation.yaml"
+
+# Stage 2 tests verify Mutating/VerifyImages supply-chain enforcement for BOTH GHCR and foreign registries
+assert_admission_rejected "${K8S_DIR}/kyverno/fixtures/bad-unsigned-ghcr-pod.yaml" "cra-shield-verify-cosign-signature"
+assert_admission_rejected "${K8S_DIR}/kyverno/fixtures/bad-unsigned-pod.yaml" "cra-shield-verify-cosign-signature"
+
+echo "All Kubernetes, Kyverno (Stages 1 & 2), and Falco controls verified successfully."

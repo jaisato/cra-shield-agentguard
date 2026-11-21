@@ -301,7 +301,23 @@ def test_falco_modern_ebpf_values_and_offline_noise_reduction_benchmark() -> Non
     assert validate_falco_ruleset_structure([]) == ["Falco ruleset must define at least one rule"]
 
     missed = evaluate_falco_rules_against_trace(
-        [{"rule": "noop", "condition": "unknown_evt"}],
+        [
+            {"rule": "noop", "condition": "unknown_evt"},
+            # Rule relying only on fs.path.name misses EACCES/EROFS failed syscalls in libsinsp
+            {
+                "rule": "fs_only_read",
+                "condition": (
+                    "cra_read_attempt and fs.path.name in (cra_sensitive_credential_paths)"
+                ),
+            },
+            {
+                "rule": "fs_only_write",
+                "condition": (
+                    "cra_write_or_tamper_intent and fs.path.name pmatch"
+                    " (cra_immutable_app_prefixes)"
+                ),
+            },
+        ],
         [
             SyscallEvent(
                 "open_read",
@@ -311,16 +327,30 @@ def test_falco_modern_ebpf_values_and_offline_noise_reduction_benchmark() -> Non
                 "x",
                 "/x",
                 "",
-                "/etc/hosts",
+                "/etc/shadow",
                 "file",
                 False,
+                False,
                 True,
+            ),
+            SyscallEvent(
+                "open_write",
+                "cra-shield",
+                "agentguard",
+                "agentguard",
+                "x",
+                "/x",
+                "",
+                "/app/policies/default-policy.yaml",
+                "file",
+                False,
+                False,
                 True,
-            )
+            ),
         ],
-        label="noop",
+        label="fs_only",
     )
-    assert missed.false_negatives == 1 and missed.true_positives == 0
+    assert missed.false_negatives == 2 and missed.true_positives == 0
 
 
 def test_yaml_loaders_reject_malformed_shapes(tmp_path: Path) -> None:

@@ -1,9 +1,10 @@
 # Production-Tuned Falco eBPF Rules for CRA-Shield & AgentGuard (After Tuning Benchmark)
-# - Scoped strictly to k8s.ns.name = cra-shield (using pod labels, not single container names)
-# - Uses explicit syscall-intent macros that still fire on EROFS / EACCES / EPERM denials in
-#   readOnlyRootFilesystem + non-root + zero-egress pods (unlike default open_write/outbound macros)
+# - Scoped strictly to k8s.ns.name = cra-shield (using pod labels in bracket notation)
+# - Matches BOTH fs.path.name (successful exit events) AND evt.arg.name / evt.arg.path /
+#   evt.arg.oldpath / evt.arg.newpath (populated on EROFS / EACCES failed exit events where
+#   fs.path.name evaluates to <NA> in libsinsp!)
 # - Covers distroless AgentGuard binary integrity, LOLBins/inline Python, Debian /run SA symlinks,
-#   and RFC1918 lateral movement attempts from zero-egress mcp-server pods.
+#   and RFC1918 lateral movement + EPERM-blocked connects from zero-egress mcp-server pods.
 
 - list: cra_interactive_shells_and_lolbins
   items: [sh, bash, dash, ash, zsh, csh, ksh, curl, wget, nc, ncat, socat, busybox, perl]
@@ -65,7 +66,7 @@
   condition: >-
     spawned_process
     and cra_shield_workload
-    and k8s.pod.label.app.kubernetes.io/name = agentguard
+    and k8s.pod.label["app.kubernetes.io/name"] = agentguard
     and proc.exepath != /app/agentguard
   output: >-
     CRITICAL unexpected binary executed in distroless agentguard pod
@@ -74,18 +75,21 @@
   tags: [cra-shield, distroless, mitre_execution, integrity]
 
 - rule: CRA-Shield Sensitive Credential or SA Token Access Attempt
-  desc: Detects read attempts (including EACCES-blocked probes) against /etc/shadow, K8s SA/projected tokens (/var/run and /run), or /proc environ/mem.
+  desc: Detects read attempts (including EACCES-blocked probes via evt.arg.name) against /etc/shadow, K8s SA/projected tokens (/var/run and /run), or /proc environ/mem.
   condition: >-
     cra_read_attempt
     and cra_shield_workload
     and (
       fs.path.name in (cra_sensitive_credential_paths)
+      or evt.arg.name in (cra_sensitive_credential_paths)
       or fs.path.name pmatch (cra_sensitive_token_prefixes)
+      or evt.arg.name pmatch (cra_sensitive_token_prefixes)
       or (fs.path.name startswith /proc/ and (fs.path.name endswith /environ or fs.path.name endswith /mem))
+      or (evt.arg.name startswith /proc/ and (evt.arg.name endswith /environ or evt.arg.name endswith /mem))
     )
   output: >-
     CRITICAL sensitive credential probe in CRA-Shield pod
-    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name proc=%proc.name path=%fs.path.name res=%evt.res)
+    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name proc=%proc.name path=%fs.path.name arg=%evt.arg.name res=%evt.res)
   priority: CRITICAL
   tags: [cra-shield, mitre_credential_access, owasp_asi03]
 
@@ -94,7 +98,7 @@
   condition: >-
     cra_any_non_loopback_connect
     and cra_shield_workload
-    and k8s.pod.label.app.kubernetes.io/name = mcp-server
+    and k8s.pod.label["app.kubernetes.io/name"] = mcp-server
   output: >-
     CRITICAL zero-egress violation by mcp-server pod
     (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name proc=%proc.name conn=%fd.name res=%evt.res)
@@ -102,13 +106,19 @@
   tags: [cra-shield, mitre_exfiltration, zero_egress, owasp_llm02]
 
 - rule: CRA-Shield Runtime Binary or Policy Tampering Attempt
-  desc: Detects write, unlink, rename, or chmod attempts (including EROFS-blocked attempts) targeting immutable app, policy, or OS paths.
+  desc: Detects write, unlink, rename, or chmod attempts (including EROFS-blocked attempts via evt.arg.name/evt.arg.path/evt.arg.oldpath/evt.arg.newpath) targeting immutable paths.
   condition: >-
     cra_write_or_tamper_intent
     and cra_shield_workload
-    and fs.path.name pmatch (cra_immutable_app_prefixes)
+    and (
+      fs.path.name pmatch (cra_immutable_app_prefixes)
+      or evt.arg.name pmatch (cra_immutable_app_prefixes)
+      or evt.arg.path pmatch (cra_immutable_app_prefixes)
+      or evt.arg.oldpath pmatch (cra_immutable_app_prefixes)
+      or evt.arg.newpath pmatch (cra_immutable_app_prefixes)
+    )
   output: >-
     CRITICAL runtime binary or policy tamper attempt in CRA-Shield pod
-    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name proc=%proc.name path=%fs.path.name res=%evt.res)
+    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name proc=%proc.name path=%fs.path.name arg_name=%evt.arg.name arg_path=%evt.arg.path res=%evt.res)
   priority: CRITICAL
   tags: [cra-shield, mitre_persistence, integrity, cra_supply_chain]
