@@ -19,6 +19,8 @@ def report_to_json_dict(report: RedTeamReport) -> dict[str, Any]:
     """Serialize RedTeamReport into a JSON-compatible dictionary."""
     return {
         "generated_at": report.generated_at,
+        "execution_scope": report.execution_scope,
+        "methodology_notes": list(report.methodology_notes),
         "gate_passed": report.gate_passed,
         "gate_failures": list(report.gate_failures),
         "thresholds": asdict(report.thresholds),

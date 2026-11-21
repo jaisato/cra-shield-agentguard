@@ -1,4 +1,4 @@
-"""End-to-End Supply-Chain Benchmark: CRA Art. 14 <60s VEX + Kyverno 100% Tamper Rejection."""
+"""Supply-Chain E2E Benchmark: CRA Art. 14 <60s VEX (SQLite) + Offline Kyverno Fixture Audit."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ from k8s_security_validator.infrastructure import (  # noqa: E402
 )
 
 
-class _BenchmarkEuvdFeed:
+class _StubEuvdFeed:
     def fetch_kev_entries(self) -> list[KevEntry]:
         return [
             KevEntry(
@@ -57,7 +57,7 @@ class _BenchmarkEuvdFeed:
         ]
 
 
-class _BenchmarkCisaFeed:
+class _StubCisaFeed:
     def fetch_kev_entries(self) -> list[KevEntry]:
         return [
             KevEntry(
@@ -70,7 +70,7 @@ class _BenchmarkCisaFeed:
         ]
 
 
-class _BenchmarkOsvFeed:
+class _StubOsvFeed:
     def query_batch(self, purls: list[Purl]) -> list[OsvMatch]:
         matches: list[OsvMatch] = []
         for purl in purls:
@@ -87,29 +87,27 @@ class _BenchmarkOsvFeed:
         return matches
 
 
-class _BenchmarkIssueTracker:
+class _SimulatedIssueTracker:
     def __init__(self) -> None:
         self.opened: list[str] = []
 
     def open_article14_issue(self, incident: Any) -> str:
-        url = (
-            f"https://github.com/jaisato/cra-shield-agentguard/issues/art14-{incident.cve_id.value}"
-        )
-        self.opened.append(url)
-        return url
+        ref = f"simulated://cra-art14/{incident.cve_id.value}"
+        self.opened.append(ref)
+        return ref
 
 
 def run_benchmark(output_path: Path) -> dict[str, Any]:
-    """Time CRA Art. 14 correlation + VEX generation and audit all Kyverno fixtures."""
+    """Time CRA Art. 14 correlation + VEX generation (SQLite) and offline Kyverno fixture audit."""
     now = datetime.now(UTC)
 
-    # 1. Measure CRA Correlator pipeline (SBOM -> Dual-Intel KEV -> Art. 14 Alert -> VEX)
+    # 1. Measure CRA Correlator pipeline (SBOM -> Stubbed Dual-Intel -> Art. 14 Alert -> VEX)
     with tempfile.TemporaryDirectory(prefix="cra-supply-chain-bench-") as tmp_dir:
         db_url = f"sqlite:///{Path(tmp_dir) / 'bench.db'}"
         engine = create_correlator_engine(db_url)
         release_repo = SqlAlchemyReleaseRepository(engine)
         incident_repo = SqlAlchemyIncidentRepository(engine)
-        tracker = _BenchmarkIssueTracker()
+        tracker = _SimulatedIssueTracker()
 
         try:
             started = time.perf_counter()
@@ -147,9 +145,9 @@ def run_benchmark(output_path: Path) -> dict[str, Any]:
             corr_report = RunCorrelationUseCase(
                 release_repo=release_repo,
                 incident_repo=incident_repo,
-                euvd_intel=_BenchmarkEuvdFeed(),
-                cisa_intel=_BenchmarkCisaFeed(),
-                osv_intel=_BenchmarkOsvFeed(),
+                euvd_intel=_StubEuvdFeed(),
+                cisa_intel=_StubCisaFeed(),
+                osv_intel=_StubOsvFeed(),
                 issue_tracker=tracker,
             ).execute(now=now)
             incident_id = corr_report.incident_ids[0]
@@ -159,7 +157,7 @@ def run_benchmark(output_path: Path) -> dict[str, Any]:
         finally:
             engine.dispose()
 
-    # 2. Measure real Kyverno admission policy enforcement across all 6 Pod fixtures
+    # 2. Evaluate real repo Kyverno YAML policies & 6 Pod fixtures via offline policy auditor
     manifest_repo = FilesystemManifestRepository(REPO_ROOT / "infra" / "k8s")
     cluster_violations = AuditClusterSecurityUseCase(manifest_repo).execute()
     good_image = (
@@ -209,8 +207,20 @@ def run_benchmark(output_path: Path) -> dict[str, Any]:
 
     result = {
         "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "execution_scope": "in_process_correlator_sqlite_plus_offline_kyverno_policy_auditor",
+        "methodology_notes": [
+            "CRA Correlator executes real SQLAlchemy persistence (SQLite) and real domain "
+            "correlation + CycloneDX 1.6 VEX generation with deterministic in-memory EUVD/CISA/OSV "
+            "feed stubs and simulated alert dispatch (zero external network jitter).",
+            "Kyverno admission evaluation audits actual repository YAML policies against all 6 Pod "
+            "fixtures using k8s_security_validator's offline policy engine + "
+            "InMemoryAttestationRegistry; live cluster admission runs via "
+            "infra/k8s/deploy-local-k8s.sh.",
+        ],
         "sla_passed": sla_passed,
         "cra_art14_pipeline": {
+            "persistence_backend": "sqlite_temporary",
+            "intel_feeds": "deterministic_in_memory_stubs",
             "elapsed_ms": correlator_elapsed_ms,
             "sla_max_seconds": 60,
             "art14_alerts_triggered": corr_report.art14_kev_alerts_triggered,
@@ -218,9 +228,10 @@ def run_benchmark(output_path: Path) -> dict[str, Any]:
             "vex_bom_format": vex_doc.get("bomFormat"),
             "vex_spec_version": vex_doc.get("specVersion"),
             "vex_vulnerability_id": vex_doc["vulnerabilities"][0]["id"],
-            "github_issue_url": tracker.opened[0] if tracker.opened else None,
+            "simulated_alert_ref": tracker.opened[0] if tracker.opened else None,
         },
         "kyverno_admission_control": {
+            "evaluation_mode": "offline_policy_auditor_with_in_memory_attestations",
             "cluster_manifest_violations": len(cluster_violations),
             "adverse_fixtures_tested": len(adverse_fixtures),
             "adverse_fixtures_rejected": rejected_adverse,

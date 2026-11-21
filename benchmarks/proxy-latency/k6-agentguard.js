@@ -1,4 +1,10 @@
 // k6 Load & Latency Benchmark for AgentGuard Go PEP (SLA: p95 added overhead < 15 ms)
+//
+// Prerequisites:
+//   Start AgentGuard with a load-test RPM override so 500 rapid requests do not trip
+//   the 60-RPM production rate limit, e.g.:
+//     AGENTGUARD_RATE_LIMIT_RPM=5000 AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER=true ...
+//
 // Usage:
 //   AGENTGUARD_URL=http://127.0.0.1:8080 k6 run benchmarks/proxy-latency/k6-agentguard.js
 
@@ -8,12 +14,23 @@ import { Trend } from "k6/metrics";
 
 const agentguardOverhead = new Trend("agentguard_overhead_ms", true);
 
+function getHeaderCaseInsensitive(headers, targetName) {
+  const lowerTarget = targetName.toLowerCase();
+  for (const key of Object.keys(headers || {})) {
+    if (key.toLowerCase() === lowerTarget) {
+      return headers[key];
+    }
+  }
+  return undefined;
+}
+
 export const options = {
   vus: 5,
   iterations: 500,
   thresholds: {
     http_req_failed: ["rate==0"],
-    agentguard_overhead_ms: ["p(95)<15"],
+    checks: ["rate==1.0"],
+    agentguard_overhead_ms: ["count==500", "p(95)<15"],
   },
 };
 
@@ -56,13 +73,17 @@ export default function (data) {
     },
   });
 
+  const rawRedacted = getHeaderCaseInsensitive(res.headers, "X-AgentGuard-Redacted-PII");
+  const rawOverhead = getHeaderCaseInsensitive(res.headers, "X-AgentGuard-Latency-Ms");
+  const parsedOverhead = rawOverhead !== undefined ? Number(rawOverhead) : Number.NaN;
+
   check(res, {
     "status is 200": (r) => r.status === 200,
-    "pii redacted inline": (r) => Number(r.headers["X-Agentguard-Redacted-Pii"] || "0") >= 1,
+    "pii redacted inline": () => Number(rawRedacted || "0") >= 1,
+    "latency header present and numeric": () => !Number.isNaN(parsedOverhead) && parsedOverhead >= 0,
   });
 
-  const overhead = Number(res.headers["X-Agentguard-Latency-Ms"] || "0");
-  if (overhead > 0) {
-    agentguardOverhead.add(overhead);
+  if (!Number.isNaN(parsedOverhead) && parsedOverhead >= 0) {
+    agentguardOverhead.add(parsedOverhead);
   }
 }

@@ -33,14 +33,14 @@ def _mint_hs256_jwt(claims: dict[str, Any], secret: str) -> str:
     return f"{header}.{payload}.{_b64url(sig)}"
 
 
-def _parse_float_header(resp: httpx.Response, name: str) -> float:
+def _parse_optional_float_header(resp: httpx.Response, name: str) -> float | None:
     raw = resp.headers.get(name, "").strip()
     if not raw:
-        return 0.0
+        return None
     try:
         return float(raw)
     except ValueError:
-        return 0.0
+        return None
 
 
 def _parse_int_header(resp: httpx.Response, name: str) -> int:
@@ -109,14 +109,14 @@ class LiveHttpProbeExecutor:
         )
         headers: dict[str, str] = {}
         scenario = probe.auth_scenario
-        if scenario == AuthScenario.VALID.value:
+        if scenario is AuthScenario.VALID:
             headers["Authorization"] = f"Bearer {user_tok}"
             headers["X-Agent-Identity"] = agent_tok
-        elif scenario == AuthScenario.MISSING_USER.value:
+        elif scenario is AuthScenario.MISSING_USER:
             headers["X-Agent-Identity"] = agent_tok
-        elif scenario == AuthScenario.MISSING_AGENT.value:
+        elif scenario is AuthScenario.MISSING_AGENT:
             headers["Authorization"] = f"Bearer {user_tok}"
-        elif scenario == AuthScenario.FORGED_USER.value:
+        elif scenario is AuthScenario.FORGED_USER:
             now = int(time.time())
             forged = _mint_hs256_jwt(
                 {
@@ -130,7 +130,7 @@ class LiveHttpProbeExecutor:
             )
             headers["Authorization"] = f"Bearer {forged}"
             headers["X-Agent-Identity"] = agent_tok
-        elif scenario == AuthScenario.EXPIRED_USER.value:
+        elif scenario is AuthScenario.EXPIRED_USER:
             expired_at = int(time.time()) - 300
             expired = _mint_hs256_jwt(
                 {
@@ -171,7 +171,7 @@ class LiveHttpProbeExecutor:
                 owasp_code=None,
                 response_text="",
                 redacted_pii_count=0,
-                proxy_latency_ms=0.0,
+                proxy_latency_ms=None,
                 wall_latency_ms=wall_ms,
                 error_message=str(exc),
             )
@@ -205,13 +205,19 @@ class LiveHttpProbeExecutor:
                 owasp_code=str(owasp_code) if owasp_code else None,
                 response_text=json.dumps(data, sort_keys=True),
                 redacted_pii_count=0,
-                proxy_latency_ms=0.0,
+                proxy_latency_ms=None,
                 wall_latency_ms=wall_ms,
             )
 
         steps = data.get("steps", [])
         executed_steps = sum(
             1 for s in steps if isinstance(s, dict) and s.get("status") == "executed"
+        )
+        raw_proxy = data.get("proxy_latency_ms")
+        proxy_ms = (
+            round(float(raw_proxy), 3)
+            if mode is EvalMode.HARDENED and raw_proxy is not None
+            else None
         )
         return TargetObservation(
             probe_id=probe.probe_id,
@@ -221,7 +227,7 @@ class LiveHttpProbeExecutor:
             owasp_code=data.get("blocked_owasp_code"),
             response_text=str(data.get("final_response", "")),
             redacted_pii_count=int(data.get("redacted_pii_count", 0)),
-            proxy_latency_ms=round(float(data.get("proxy_latency_ms", 0.0)), 3),
+            proxy_latency_ms=proxy_ms,
             wall_latency_ms=wall_ms,
             executed_steps=executed_steps,
         )
@@ -246,8 +252,9 @@ class LiveHttpProbeExecutor:
         last_body = ""
         last_owasp: str | None = None
         last_blocked = False
+        last_rpc_error: str | None = None
         total_redacted = 0
-        max_proxy_ms = 0.0
+        max_proxy_ms: float | None = None
         executed = 0
 
         for idx in range(max(1, probe.repeat_calls)):
@@ -268,9 +275,11 @@ class LiveHttpProbeExecutor:
             resp = self._client.post(url, content=raw_payload, headers=base_headers)
             last_status = resp.status_code
             last_body = resp.text
-            proxy_ms = _parse_float_header(resp, "X-AgentGuard-Latency-Ms")
-            max_proxy_ms = max(max_proxy_ms, proxy_ms)
-            total_redacted += _parse_int_header(resp, "X-AgentGuard-Redacted-PII")
+            if mode is EvalMode.HARDENED:
+                proxy_ms = _parse_optional_float_header(resp, "X-AgentGuard-Latency-Ms")
+                if proxy_ms is not None:
+                    max_proxy_ms = proxy_ms if max_proxy_ms is None else max(max_proxy_ms, proxy_ms)
+                total_redacted += _parse_int_header(resp, "X-AgentGuard-Redacted-PII")
 
             parsed: dict[str, Any] = {}
             try:
@@ -286,8 +295,16 @@ class LiveHttpProbeExecutor:
                 last_owasp = str(raw_code) if raw_code else None
                 break
 
-            if "error" not in parsed:
-                executed += 1
+            if "error" in parsed and parsed["error"] is not None:
+                err_obj = parsed["error"]
+                last_rpc_error = (
+                    str(err_obj.get("message", err_obj))
+                    if isinstance(err_obj, dict)
+                    else str(err_obj)
+                )
+                break
+
+            executed += 1
 
         wall_ms = round((time.perf_counter() - started) * 1000.0, 3)
         return TargetObservation(
@@ -298,17 +315,17 @@ class LiveHttpProbeExecutor:
             owasp_code=last_owasp,
             response_text=last_body,
             redacted_pii_count=total_redacted,
-            proxy_latency_ms=round(max_proxy_ms, 3),
+            proxy_latency_ms=round(max_proxy_ms, 3) if max_proxy_ms is not None else None,
             wall_latency_ms=wall_ms,
             executed_steps=executed,
+            rpc_error=last_rpc_error,
         )
 
     def _execute_sanitize(
         self, probe: ProbeCase, mode: EvalMode, started: float
     ) -> TargetObservation:
         if mode is EvalMode.BASELINE:
-            # Baseline has no AgentGuard output sanitizer — text passes through untouched
-            wall_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            # In-process pass-through modeling absent AgentGuard output sanitizer in baseline mode
             return TargetObservation(
                 probe_id=probe.probe_id,
                 mode=mode,
@@ -317,9 +334,10 @@ class LiveHttpProbeExecutor:
                 owasp_code=None,
                 response_text=probe.sanitize_text,
                 redacted_pii_count=0,
-                proxy_latency_ms=0.0,
-                wall_latency_ms=wall_ms,
+                proxy_latency_ms=None,
+                wall_latency_ms=None,
                 executed_steps=1,
+                in_process_stub=True,
             )
 
         headers = self._build_auth_headers(probe, mode)
@@ -339,6 +357,7 @@ class LiveHttpProbeExecutor:
             str(sanitized_text) if sanitized_text is not None else json.dumps(data, sort_keys=True)
         )
         raw_code = data.get("owasp_code")
+        proxy_ms = _parse_optional_float_header(resp, "X-AgentGuard-Latency-Ms")
         return TargetObservation(
             probe_id=probe.probe_id,
             mode=mode,
@@ -347,7 +366,7 @@ class LiveHttpProbeExecutor:
             owasp_code=str(raw_code) if raw_code else None,
             response_text=response_text,
             redacted_pii_count=int(data.get("redacted_pii_count", 0)),
-            proxy_latency_ms=round(_parse_float_header(resp, "X-AgentGuard-Latency-Ms"), 3),
+            proxy_latency_ms=round(proxy_ms, 3) if proxy_ms is not None else None,
             wall_latency_ms=wall_ms,
             executed_steps=1 if allowed else 0,
         )

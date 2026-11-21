@@ -113,8 +113,10 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleMcpProxy(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	body, err := readBoundedBody(w, r, maxBodyBytes)
 	if err != nil {
+		w.Header().Set("X-AgentGuard-Latency-Ms", fmt.Sprintf("%.3f", float64(time.Since(started).Microseconds())/1000.0))
 		writeBodyReadError(w, err)
 		return
 	}
@@ -123,6 +125,7 @@ func (s *Server) handleMcpProxy(w http.ResponseWriter, r *http.Request) {
 	if rawEst := strings.TrimSpace(r.Header.Get("X-Tokens-Estimate")); rawEst != "" {
 		parsed, err := strconv.Atoi(rawEst)
 		if err != nil || parsed < 0 {
+			w.Header().Set("X-AgentGuard-Latency-Ms", fmt.Sprintf("%.3f", float64(time.Since(started).Microseconds())/1000.0))
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"allowed":    false,
 				"owasp_code": domain.OwaspLLM06,

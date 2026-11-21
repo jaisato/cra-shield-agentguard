@@ -21,7 +21,7 @@ from redteam_eval.infrastructure.live_stack import LiveStackManager  # noqa: E40
 
 def run_benchmark(*, iterations: int = 500, output_path: Path) -> dict[str, Any]:
     """Execute live direct vs AgentGuard-proxied PII-redacting MCP calls and persist JSON."""
-    with LiveStackManager(REPO_ROOT, rate_limit_rpm=5000) as endpoints:
+    with LiveStackManager(REPO_ROOT, rate_limit_rpm=5000, start_target_agent=False) as endpoints:
         with httpx.Client(timeout=10.0, trust_env=False) as client:
             tok_resp = client.post(
                 f"{endpoints.agentguard_url}/v1/tokens/issue",
@@ -38,6 +38,7 @@ def run_benchmark(*, iterations: int = 500, output_path: Path) -> dict[str, Any]
             direct_latencies: list[float] = []
             proxied_wall_latencies: list[float] = []
             pep_overhead_latencies: list[float] = []
+            missing_latency_headers = 0
             pii_redacted_calls = 0
 
             # Warmup (10 calls) to prime Go HTTP transport & uvicorn keep-alive pools
@@ -93,8 +94,12 @@ def run_benchmark(*, iterations: int = 500, output_path: Path) -> dict[str, Any]
                 proxied_wall_latencies.append(round((time.perf_counter() - t1) * 1000.0, 3))
                 p_resp.raise_for_status()
 
-                pep_ms = float(p_resp.headers.get("X-AgentGuard-Latency-Ms", "0.0"))
-                pep_overhead_latencies.append(round(pep_ms, 3))
+                raw_pep = p_resp.headers.get("X-AgentGuard-Latency-Ms")
+                if raw_pep is None or not raw_pep.strip():
+                    missing_latency_headers += 1
+                else:
+                    pep_overhead_latencies.append(round(float(raw_pep), 3))
+
                 if int(p_resp.headers.get("X-AgentGuard-Redacted-PII", "0")) >= 1:
                     pii_redacted_calls += 1
 
@@ -103,16 +108,28 @@ def run_benchmark(*, iterations: int = 500, output_path: Path) -> dict[str, Any]
     pep_stats = summarize_latencies(pep_overhead_latencies)
     wall_delta_p95 = round(max(0.0, proxied_stats.p95_ms - direct_stats.p95_ms), 3)
 
+    sla_passed = (
+        missing_latency_headers == 0
+        and pep_stats.samples == iterations
+        and pii_redacted_calls == iterations
+        and pep_stats.p95_ms < 15.0
+        and wall_delta_p95 < 15.0
+    )
+
     result = {
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "execution_scope": "live_http_in_memory_store",
+        "breaker_store": "memory",
+        "rate_limit_rpm_override": 5000,
         "workload": (
             "query_customer_invoice (dual-JWT + JSON-RPC + schema/SQLi + inline PII redaction)"
         ),
         "iterations": iterations,
         "http_200_rate_pct": 100.0,
         "pii_redacted_calls": pii_redacted_calls,
+        "missing_latency_headers": missing_latency_headers,
         "sla_max_p95_ms": 15.0,
-        "sla_passed": pep_stats.p95_ms < 15.0 and wall_delta_p95 < 15.0,
+        "sla_passed": sla_passed,
         "direct_mcp_ms": {
             "p50": direct_stats.p50_ms,
             "p95": direct_stats.p95_ms,
@@ -126,6 +143,7 @@ def run_benchmark(*, iterations: int = 500, output_path: Path) -> dict[str, Any]
             "max": proxied_stats.max_ms,
         },
         "agentguard_pep_overhead_ms": {
+            "samples": pep_stats.samples,
             "p50": pep_stats.p50_ms,
             "p95": pep_stats.p95_ms,
             "p99": pep_stats.p99_ms,

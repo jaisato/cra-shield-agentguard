@@ -188,8 +188,12 @@ class HttpMcpGatewayAdapter:
         if resp.status_code >= 400:
             raise ToolGatewayError(f"MCP tool HTTP error {resp.status_code}")
 
-        latency_ms = _extract_proxy_latency(resp.headers)
-        redacted_pii = _extract_redacted_pii_count(resp.headers)
+        if mode is ExecutionMode.HARDENED:
+            latency_ms = _extract_proxy_latency(resp.headers)
+            redacted_pii = _extract_redacted_pii_count(resp.headers)
+        else:
+            latency_ms = 0.0
+            redacted_pii = 0
         body = _parse_json_object(resp, "MCP tool")
         err = body.get("error")
         if err is not None:

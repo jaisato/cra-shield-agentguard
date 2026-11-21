@@ -1,19 +1,23 @@
 {
   "cra_art14_pipeline": {
     "art14_alerts_triggered": 1,
-    "elapsed_ms": 52.542,
-    "github_issue_url": "https://github.com/jaisato/cra-shield-agentguard/issues/art14-CVE-2026-44102",
+    "elapsed_ms": 46.302,
+    "intel_feeds": "deterministic_in_memory_stubs",
     "open_art14_kev_count": 1,
+    "persistence_backend": "sqlite_temporary",
+    "simulated_alert_ref": "simulated://cra-art14/CVE-2026-44102",
     "sla_max_seconds": 60,
     "vex_bom_format": "CycloneDX",
     "vex_spec_version": "1.6",
     "vex_vulnerability_id": "CVE-2026-44102"
   },
-  "generated_at": "2026-11-21T01:57:16Z",
+  "execution_scope": "in_process_correlator_sqlite_plus_offline_kyverno_policy_auditor",
+  "generated_at": "2026-11-21T02:16:10Z",
   "kyverno_admission_control": {
     "adverse_fixtures_rejected": 5,
     "adverse_fixtures_tested": 5,
     "cluster_manifest_violations": 0,
+    "evaluation_mode": "offline_policy_auditor_with_in_memory_attestations",
     "fixtures": {
       "bad-container-override-pod.yaml": {
         "admitted": false,
@@ -66,5 +70,9 @@
     "good_signed_pod_admitted": true,
     "tamper_rejection_rate_pct": 100.0
   },
+  "methodology_notes": [
+    "CRA Correlator executes real SQLAlchemy persistence (SQLite) and real domain correlation + CycloneDX 1.6 VEX generation with deterministic in-memory EUVD/CISA/OSV feed stubs and simulated alert dispatch (zero external network jitter).",
+    "Kyverno admission evaluation audits actual repository YAML policies against all 6 Pod fixtures using k8s_security_validator's offline policy engine + InMemoryAttestationRegistry; live cluster admission runs via infra/k8s/deploy-local-k8s.sh."
+  ],
   "sla_passed": true
 }

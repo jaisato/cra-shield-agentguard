@@ -10,10 +10,15 @@
     "total_events": 1000,
     "true_positive_alerts": 20
   },
-  "driver": "modern_ebpf",
-  "generated_at": "2026-11-21T01:54:38Z",
+  "execution_scope": "offline_syscall_trace_simulation",
+  "generated_at": "2026-11-21T02:16:10Z",
+  "methodology_notes": [
+    "Deterministic offline replay of 1,000 synthetic Linux syscall events (940 benign workload events + 60 runtime attack/evasion events) evaluated against actual infra/k8s/falco/rules-baseline.yaml and infra/k8s/falco/rules-tuned.yaml.",
+    "Live kernel modern_ebpf execution runs on Linux/WSL2 clusters via infra/k8s/deploy-local-k8s.sh."
+  ],
   "noise_reduction_pct": 100.0,
   "sla_passed": true,
+  "target_driver": "modern_ebpf",
   "tuned": {
     "attack_detection_rate_pct": 100.0,
     "attack_events": 60,

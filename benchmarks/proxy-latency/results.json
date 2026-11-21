@@ -1,28 +1,33 @@
 {
   "agentguard_pep_overhead_ms": {
-    "max": 2.511,
-    "p50": 0.199,
-    "p95": 0.327,
-    "p99": 0.621
+    "max": 0.808,
+    "p50": 0.181,
+    "p95": 0.252,
+    "p99": 0.457,
+    "samples": 500
   },
+  "breaker_store": "memory",
   "direct_mcp_ms": {
-    "max": 2.967,
-    "p50": 0.63,
-    "p95": 0.996,
-    "p99": 1.373
+    "max": 2.443,
+    "p50": 0.577,
+    "p95": 0.794,
+    "p99": 1.128
   },
-  "generated_at": "2026-11-21T01:54:38Z",
+  "execution_scope": "live_http_in_memory_store",
+  "generated_at": "2026-11-21T02:16:10Z",
   "http_200_rate_pct": 100.0,
   "iterations": 500,
+  "missing_latency_headers": 0,
   "pii_redacted_calls": 500,
   "proxied_e2e_ms": {
-    "max": 3.725,
-    "p50": 1.058,
-    "p95": 1.666,
-    "p99": 2.106
+    "max": 1.88,
+    "p50": 0.96,
+    "p95": 1.322,
+    "p99": 1.636
   },
+  "rate_limit_rpm_override": 5000,
   "sla_max_p95_ms": 15.0,
   "sla_passed": true,
-  "wall_clock_delta_p95_ms": 0.67,
+  "wall_clock_delta_p95_ms": 0.528,
   "workload": "query_customer_invoice (dual-JWT + JSON-RPC + schema/SQLi + inline PII redaction)"
 }

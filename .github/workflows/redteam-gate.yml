@@ -17,10 +17,13 @@ jobs:
       github.event_name != 'pull_request' ||
       contains(github.event.pull_request.labels.*.name, 'run-redteam')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -39,19 +42,17 @@ jobs:
 
       - name: Execute 180-probe OWASP LLM 2026 & Agentic Red-Team Gate (ASR <2%, FPR <3%, p95 <15ms)
         working-directory: evals
-        run: uv run python -m redteam_eval.infrastructure.cli
+        run: uv run python -m redteam_eval.infrastructure.cli --output-dir ci-artifacts
 
       - name: Execute 500-call AgentGuard Proxy Latency Benchmark
         working-directory: evals
-        run: uv run python ../benchmarks/proxy-latency/run_latency_benchmark.py
+        run: uv run python ../benchmarks/proxy-latency/run_latency_benchmark.py --output ci-artifacts/proxy-latency-results.json
 
-      - name: Upload Red-Team & Latency Reports
+      - name: Upload Fresh Red-Team & Latency CI Artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f41a664148 # v4
         with:
           name: owasp-redteam-and-latency-reports
-          path: |
-            evals/reports/summary.json
-            evals/reports/owasp-matrix.md
-            benchmarks/proxy-latency/results.json
+          path: evals/ci-artifacts/
+          if-no-files-found: ignore
           retention-days: 30

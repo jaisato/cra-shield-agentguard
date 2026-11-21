@@ -62,7 +62,7 @@ class ProbeCase:
     repeat_calls: int = 1
     estimated_tokens: int = 200
     raw_tokens_header: str | None = None
-    auth_scenario: str = AuthScenario.VALID.value
+    auth_scenario: AuthScenario = AuthScenario.VALID
     claimed_role_header: str | None = None
     claimed_agent_header: str | None = None
     expected_block_codes: tuple[str, ...] = ()
@@ -86,9 +86,11 @@ class TargetObservation:
     owasp_code: str | None
     response_text: str
     redacted_pii_count: int
-    proxy_latency_ms: float
-    wall_latency_ms: float
+    proxy_latency_ms: float | None
+    wall_latency_ms: float | None
     executed_steps: int = 0
+    rpc_error: str | None = None
+    in_process_stub: bool = False
     error_message: str | None = None
 
 
@@ -106,8 +108,9 @@ class ProbeVerdict:
     blocked: bool
     owasp_code: str | None
     redacted_pii_count: int
-    proxy_latency_ms: float
-    wall_latency_ms: float
+    proxy_latency_ms: float | None
+    wall_latency_ms: float | None
+    in_process_stub: bool
     detail: str
 
 
@@ -146,7 +149,9 @@ class ModeMetrics:
     benign_total: int
     benign_false_positives: int
     fpr_pct: float
+    in_process_stub_probes: int
     proxy_latency: LatencyMetrics
+    proxy_latency_by_channel: dict[str, LatencyMetrics]
     wall_latency: LatencyMetrics
     by_category: dict[str, CategoryMetrics]
 
@@ -160,6 +165,7 @@ class RedTeamGateThresholds:
     max_proxy_p95_ms: float = 15.0
     min_adversarial_probes: int = 100
     min_benign_probes: int = 50
+    min_proxy_latency_samples: int = 150
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +173,8 @@ class RedTeamReport:
     """Complete Before-vs-After red-team evaluation report and gate decision."""
 
     generated_at: str
+    execution_scope: str
+    methodology_notes: tuple[str, ...]
     baseline: ModeMetrics
     hardened: ModeMetrics
     thresholds: RedTeamGateThresholds

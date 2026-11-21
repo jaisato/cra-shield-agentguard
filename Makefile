@@ -43,15 +43,15 @@ test-evals: ## Run OWASP red-team harness Hexagonal unit tests (>=95% coverage)
 run-redteam: ## Execute live 180-probe OWASP LLM 2026 & Agentic red-team gate against compiled stack
 	cd evals && uv run python -m redteam_eval.infrastructure.cli
 
-run-benchmarks: ## Execute live proxy latency, supply-chain E2E, and Falco noise benchmarks
+run-benchmarks: ## Execute proxy latency (live Go PEP), supply-chain E2E (SQLite/offline Kyverno), and Falco noise (offline replay) benchmarks
 	cd evals && uv run python ../benchmarks/proxy-latency/run_latency_benchmark.py
-	cd services/cra-correlator && uv run --with pyyaml python ../../benchmarks/supply-chain-e2e/run_supply_chain_benchmark.py
+	cd services/cra-correlator && uv run python ../../benchmarks/supply-chain-e2e/run_supply_chain_benchmark.py
 	cd tests/k8s_security && uv run python ../../benchmarks/falco-noise/run_falco_noise_benchmark.py
 
-lint: ## Run linters across active services and contract suites
+lint: ## Run linters across active services, evals, benchmarks, and contract suites
 	cd tests/contracts && uv run ruff check src tests
 	cd tests/k8s_security && uv run ruff check src tests
-	cd evals && uv run ruff check src tests
+	cd evals && uv run ruff check src tests ../benchmarks
 	cd services/mcp-server && uv run ruff check src tests
 	cd services/target-agent && uv run ruff check src tests
 	cd tools/cra-evidence-cli && uv run ruff check src tests

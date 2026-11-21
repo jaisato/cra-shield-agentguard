@@ -1,4 +1,4 @@
-"""Falco modern_ebpf Alert Noise Benchmark (Baseline vs. Tuned Rules)."""
+"""Offline Falco Ruleset Alert Noise Benchmark (Baseline vs. Tuned Rules)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from k8s_security_validator.infrastructure import FilesystemManifestRepository  
 
 
 def run_benchmark(output_path: Path) -> dict[str, Any]:
-    """Compare baseline vs tuned Falco rules against synthetic benign + attack syscall traces."""
+    """Compare baseline vs tuned Falco rules against offline 1,000-event synthetic syscall trace."""
     repo = FilesystemManifestRepository(REPO_ROOT / "infra" / "k8s")
     errors, comparison = BenchmarkFalcoTuningUseCase(repo).execute()
     if errors:
@@ -36,7 +36,15 @@ def run_benchmark(output_path: Path) -> dict[str, Any]:
     )
     result = {
         "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "driver": "modern_ebpf",
+        "execution_scope": "offline_syscall_trace_simulation",
+        "target_driver": "modern_ebpf",
+        "methodology_notes": [
+            "Deterministic offline replay of 1,000 synthetic Linux syscall events (940 benign "
+            "workload events + 60 runtime attack/evasion events) evaluated against actual "
+            "infra/k8s/falco/rules-baseline.yaml and infra/k8s/falco/rules-tuned.yaml.",
+            "Live kernel modern_ebpf execution runs on Linux/WSL2 clusters via "
+            "infra/k8s/deploy-local-k8s.sh.",
+        ],
         "sla_passed": sla_passed,
         "noise_reduction_pct": noise_reduction_pct,
         "baseline": {
@@ -68,7 +76,7 @@ def run_benchmark(output_path: Path) -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run Falco eBPF Noise Tuning Benchmark")
+    parser = argparse.ArgumentParser(description="Run Offline Falco Noise Tuning Benchmark")
     parser.add_argument(
         "--output",
         type=Path,
@@ -77,7 +85,7 @@ def main() -> int:
     args = parser.parse_args()
     res = run_benchmark(args.output)
     print(
-        f"Falco Noise Benchmark: "
+        f"Falco Noise Benchmark (offline replay): "
         f"Baseline FP={res['baseline']['false_positive_alerts']} "
         f"({res['baseline']['false_positive_rate_pct']:.1f}%) -> "
         f"Tuned FP={res['tuned']['false_positive_alerts']} "

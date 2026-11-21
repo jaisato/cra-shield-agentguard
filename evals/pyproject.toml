@@ -5,7 +5,6 @@ description = "Hexagonal OWASP LLM 2026 & Agentic Top 10 Red-Team Evaluation Har
 requires-python = ">=3.12"
 dependencies = [
   "httpx>=0.28.1,<1.0.0",
-  "pyyaml>=6.0.2,<7.0.0",
 ]
 
 [dependency-groups]
