@@ -1,0 +1,26 @@
+# Negative admission fixture: unsigned GHCR image matching policy 03 pattern (directly tests Kyverno 01 + 02)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: fixture-bad-unsigned-ghcr
+  namespace: cra-shield
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: target-agent
+      image: ghcr.io/jaisato/cra-shield-target-agent:v0.1.0@sha256:9999999999999999999999999999999999999999999999999999999999999999
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        privileged: false
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        seccompProfile:
+          type: RuntimeDefault
+        capabilities:
+          drop: ["ALL"]

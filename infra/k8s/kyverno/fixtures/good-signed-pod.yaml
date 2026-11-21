@@ -1,15 +1,15 @@
-# Positive admission fixture: compliant hardened Pod with immutable signed GHCR digest
+# Positive admission fixture: compliant hardened Pod with immutable GHCR digest
 apiVersion: v1
 kind: Pod
 metadata:
   name: fixture-good-signed-agent
   namespace: cra-shield
-  annotations:
-    cra-shield.jasato.com/fixture-signature-verified: "true"
-    cra-shield.jasato.com/fixture-sbom-attested: "true"
 spec:
   serviceAccountName: sa-target-agent
   automountServiceAccountToken: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
   securityContext:
     runAsNonRoot: true
     runAsUser: 10001
@@ -20,7 +20,13 @@ spec:
     - name: target-agent
       image: ghcr.io/jaisato/cra-shield-target-agent:v0.1.0@sha256:3333333333333333333333333333333333333333333333333333333333333333
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        privileged: false
+        procMount: Default
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
+        seccompProfile:
+          type: RuntimeDefault
         capabilities:
           drop: ["ALL"]

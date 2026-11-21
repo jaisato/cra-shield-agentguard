@@ -1,12 +1,9 @@
-# Negative admission fixture: root container with privilege escalation (MUST be rejected by 03)
+# Negative admission fixture: root container with privilege escalation (rejected by Kyverno 03)
 apiVersion: v1
 kind: Pod
 metadata:
   name: fixture-bad-root-container
   namespace: cra-shield
-  annotations:
-    cra-shield.jasato.com/fixture-signature-verified: "true"
-    cra-shield.jasato.com/fixture-sbom-attested: "true"
 spec:
   automountServiceAccountToken: true
   securityContext:

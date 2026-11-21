@@ -1,12 +1,9 @@
-# Negative admission fixture: mutable :latest tag without @sha256 digest (MUST be rejected by 03)
+# Negative admission fixture: mutable :latest tag without @sha256 digest (rejected by Kyverno 01/02/03)
 apiVersion: v1
 kind: Pod
 metadata:
   name: fixture-bad-mutable-tag
   namespace: cra-shield
-  annotations:
-    cra-shield.jasato.com/fixture-signature-verified: "false"
-    cra-shield.jasato.com/fixture-sbom-attested: "false"
 spec:
   automountServiceAccountToken: false
   securityContext:

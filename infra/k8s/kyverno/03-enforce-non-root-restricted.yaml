@@ -3,74 +3,104 @@ kind: ClusterPolicy
 metadata:
   name: cra-shield-enforce-restricted-security
   annotations:
-    policies.kyverno.io/title: Enforce Non-Root, Read-Only RootFS & Immutable Digest
+    policies.kyverno.io/title: Enforce Non-Root, Read-Only RootFS, Zero Caps & Immutable Digest
     policies.kyverno.io/category: Pod Security Standards (Restricted)
     policies.kyverno.io/severity: high
     policies.kyverno.io/description: >-
-      Blocks root containers, privilege escalation, Linux capabilities, writable root
-      filesystems, automounted Kubernetes API tokens, and mutable image tags in cra-shield.
+      Blocks root containers (both pod-level and container-level overrides), privileged mode,
+      added capabilities, host namespaces/hostPath, writable root filesystems, automounted SA
+      tokens, and mutable image tags across containers, initContainers, and ephemeralContainers.
 spec:
   validationFailureAction: Enforce
   background: true
   failurePolicy: Fail
   rules:
-    - name: require-non-root-and-seccomp
+    - name: require-pod-level-restricted-isolation
       match:
         any:
           - resources:
               kinds:
                 - Pod
+                - Pod/ephemeralcontainers
               namespaces:
                 - cra-shield
       validate:
-        message: "Pods in cra-shield must set runAsNonRoot: true, runAsUser > 0, and seccompProfile RuntimeDefault."
+        message: "Pods in cra-shield must forbid host namespaces/hostPath, disable SA token automount, and set pod-level runAsNonRoot, runAsUser > 0, and seccompProfile RuntimeDefault."
         pattern:
           spec:
             automountServiceAccountToken: false
+            =(hostNetwork): false
+            =(hostPID): false
+            =(hostIPC): false
+            =(volumes):
+              - X(hostPath): "null"
             securityContext:
               runAsNonRoot: true
               runAsUser: ">0"
               seccompProfile:
                 type: RuntimeDefault
-    - name: require-hardened-containers
+    - name: require-hardened-containers-no-override
       match:
         any:
           - resources:
               kinds:
                 - Pod
+                - Pod/ephemeralcontainers
               namespaces:
                 - cra-shield
       validate:
-        message: "All containers, initContainers, and ephemeralContainers must set allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, and drop ALL capabilities."
+        message: "All containers, initContainers, and ephemeralContainers must forbid root/privileged/seccomp overrides, drop ALL capabilities with zero added capabilities, and enforce readOnlyRootFilesystem."
         pattern:
           spec:
             containers:
               - securityContext:
+                  =(runAsNonRoot): true
+                  =(runAsUser): ">0"
+                  =(privileged): false
+                  =(procMount): Default
+                  =(seccompProfile):
+                    type: RuntimeDefault
                   allowPrivilegeEscalation: false
                   readOnlyRootFilesystem: true
                   capabilities:
                     drop:
                       - ALL
+                    X(add): "*"
             =(initContainers):
               - securityContext:
+                  =(runAsNonRoot): true
+                  =(runAsUser): ">0"
+                  =(privileged): false
+                  =(procMount): Default
+                  =(seccompProfile):
+                    type: RuntimeDefault
                   allowPrivilegeEscalation: false
                   readOnlyRootFilesystem: true
                   capabilities:
                     drop:
                       - ALL
+                    X(add): "*"
             =(ephemeralContainers):
               - securityContext:
+                  =(runAsNonRoot): true
+                  =(runAsUser): ">0"
+                  =(privileged): false
+                  =(procMount): Default
+                  =(seccompProfile):
+                    type: RuntimeDefault
                   allowPrivilegeEscalation: false
                   readOnlyRootFilesystem: true
                   capabilities:
                     drop:
                       - ALL
+                    X(add): "*"
     - name: require-immutable-image-digest
       match:
         any:
           - resources:
               kinds:
                 - Pod
+                - Pod/ephemeralcontainers
               namespaces:
                 - cra-shield
       validate:

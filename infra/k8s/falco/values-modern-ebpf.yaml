@@ -15,7 +15,8 @@ falco:
   json_include_tags_property: true
   log_stderr: true
   log_level: info
-  priority: warning
+  # Informational priority ensures falco.metrics.output_rule snapshots are emitted cleanly
+  priority: informational
   metrics:
     enabled: true
     interval: 1m

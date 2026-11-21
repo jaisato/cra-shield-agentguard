@@ -1,12 +1,9 @@
-# Negative admission fixture: untrusted/unsigned image (MUST be rejected by Kyverno 01 + 03)
+# Negative admission fixture: foreign-registry unsigned image (rejected by Kyverno 01, 02 & 03)
 apiVersion: v1
 kind: Pod
 metadata:
   name: fixture-bad-unsigned-image
   namespace: cra-shield
-  annotations:
-    cra-shield.jasato.com/fixture-signature-verified: "false"
-    cra-shield.jasato.com/fixture-sbom-attested: "false"
 spec:
   automountServiceAccountToken: false
   securityContext:

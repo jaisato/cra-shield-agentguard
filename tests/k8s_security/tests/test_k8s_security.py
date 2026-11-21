@@ -8,63 +8,131 @@ from pathlib import Path
 
 import pytest
 
+from k8s_security_validator.application import (
+    AuditClusterSecurityUseCase,
+    BenchmarkFalcoTuningUseCase,
+    EvaluateAdmissionFixtureUseCase,
+)
 from k8s_security_validator.domain import (
     SyscallEvent,
     audit_k8s_manifests,
     audit_kyverno_policies,
-    build_synthetic_syscall_trace,
     evaluate_falco_rules_against_trace,
-    evaluate_pod_admission,
     validate_falco_ruleset_structure,
 )
-from k8s_security_validator.loader import load_yaml_documents, load_yaml_list
+from k8s_security_validator.infrastructure import (
+    FilesystemManifestRepository,
+    InMemoryAttestationRegistry,
+    load_yaml_documents,
+    load_yaml_list,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 K8S_DIR = REPO_ROOT / "infra" / "k8s"
-DOMAIN_DIR = Path(__file__).resolve().parents[1] / "src" / "k8s_security_validator" / "domain"
+SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "k8s_security_validator"
 ALLOWED_STDLIB = sys.stdlib_module_names | {"__future__", "k8s_security_validator"}
+SIGNED_TARGET_IMAGE = (
+    "ghcr.io/jaisato/cra-shield-target-agent:v0.1.0"
+    "@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+)
 
 
-def test_domain_package_has_zero_third_party_imports() -> None:
-    for py_file in DOMAIN_DIR.rglob("*.py"):
+def _assert_layer_imports(directory: Path, forbidden_prefixes: tuple[str, ...]) -> None:
+    for py_file in directory.rglob("*.py"):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     assert alias.name.split(".")[0] in ALLOWED_STDLIB
+                    assert not alias.name.startswith(forbidden_prefixes)
             elif isinstance(node, ast.ImportFrom):
                 assert node.level == 0 and node.module is not None
                 assert node.module.split(".")[0] in ALLOWED_STDLIB
+                assert not node.module.startswith(forbidden_prefixes)
 
 
-def test_k8s_manifests_and_kind_config_meet_restricted_zero_trust_baseline() -> None:
+def test_hexagonal_layer_boundaries_enforced() -> None:
+    _assert_layer_imports(
+        SRC_ROOT / "domain",
+        ("k8s_security_validator.application", "k8s_security_validator.infrastructure"),
+    )
+    _assert_layer_imports(
+        SRC_ROOT / "application",
+        ("k8s_security_validator.infrastructure",),
+    )
+
+
+def test_cluster_manifests_kyverno_and_kind_pass_full_security_audit() -> None:
     kind_docs = load_yaml_documents(K8S_DIR / "kind-config.yaml")
     assert kind_docs[0]["kind"] == "Cluster"
     assert len(kind_docs[0]["nodes"]) == 3
 
-    manifest_docs = []
-    for path in sorted((K8S_DIR / "manifests").glob("*.yaml")):
-        manifest_docs.extend(load_yaml_documents(path))
-
-    assert audit_k8s_manifests(manifest_docs) == []
+    repo = FilesystemManifestRepository(K8S_DIR)
+    assert AuditClusterSecurityUseCase(repo).execute() == []
 
 
-def test_k8s_auditor_catches_insecure_manifests_and_network_bypass() -> None:
-    # Empty manifest list catches missing namespace, workloads, and netpols
+def test_k8s_auditor_catches_overrides_split_redis_and_network_gaps() -> None:
     empty_errors = audit_k8s_manifests([])
     assert any("Namespace" in e for e in empty_errors)
+    assert any("ServiceAccount" in e for e in empty_errors)
     assert any("Deployments" in e for e in empty_errors)
     assert any("default-deny-all" in e for e in empty_errors)
-    assert any("target-agent-policy" in e for e in empty_errors)
-    assert any("mcp-server-zero-egress" in e for e in empty_errors)
+    assert any("redis-policy" in e for e in empty_errors)
+    assert any("postgres-policy" in e for e in empty_errors)
 
-    # Insecure namespace + direct target-agent -> mcp-server PEP bypass + non-empty mcp egress
     bad_docs = [
         {"kind": "Namespace", "metadata": {"name": "cra-shield", "labels": {}}},
+        {
+            "kind": "ServiceAccount",
+            "metadata": {"name": "sa-agentguard"},
+            "automountServiceAccountToken": True,
+        },
+        {
+            "kind": "Deployment",
+            "metadata": {"name": "agentguard"},
+            "spec": {
+                "replicas": 2,
+                "template": {
+                    "spec": {
+                        "hostNetwork": True,
+                        "volumes": [{"name": "h", "hostPath": {"path": "/"}}],
+                        "securityContext": {
+                            "runAsNonRoot": True,
+                            "runAsUser": 65532,
+                            "seccompProfile": {"type": "RuntimeDefault"},
+                        },
+                        "containers": [
+                            {
+                                "name": "agentguard",
+                                "image": SIGNED_TARGET_IMAGE,
+                                "securityContext": {
+                                    "runAsNonRoot": False,
+                                    "runAsUser": 0,
+                                    "privileged": True,
+                                    "procMount": "Unmasked",
+                                    "seccompProfile": {"type": "Unconfined"},
+                                    "allowPrivilegeEscalation": False,
+                                    "readOnlyRootFilesystem": True,
+                                    "capabilities": {
+                                        "drop": ["ALL"],
+                                        "add": ["NET_BIND_SERVICE"],
+                                    },
+                                },
+                            }
+                        ],
+                    }
+                },
+            },
+        },
         {
             "kind": "Deployment",
             "metadata": {"name": "mcp-server"},
             "spec": {"template": {"spec": {"containers": []}}},
+        },
+        {
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "default-deny-all"},
+            "spec": {"podSelector": {"matchLabels": {"a": "b"}}, "policyTypes": ["Ingress"]},
         },
         {
             "kind": "NetworkPolicy",
@@ -86,37 +154,72 @@ def test_k8s_auditor_catches_insecure_manifests_and_network_bypass() -> None:
         {
             "kind": "NetworkPolicy",
             "metadata": {"name": "mcp-server-zero-egress"},
-            "spec": {"policyTypes": ["Ingress"], "egress": [{}]},
+            "spec": {"policyTypes": ["Ingress"], "egress": [{}], "ingress": []},
+        },
+        {
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "cra-correlator-policy"},
+            "spec": {"egress": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": []}}]}]},
         },
     ]
     errs = audit_k8s_manifests(bad_docs)
-    assert any("PEP bypass" in e for e in errs)
-    assert any("must allow egress to agentguard" in e for e in errs)
-    assert any("empty egress list" in e for e in errs)
-    assert any("at least one container" in e for e in errs)
+    for expected in (
+        "automountServiceAccountToken=false",
+        "REDIS_URL",
+        "AGENTGUARD_POLICY_PATH",
+        "hostNetwork",
+        "hostPath",
+        "runAsNonRoot override",
+        "runAsUser override",
+        "privileged",
+        "procMount",
+        "seccompProfile override",
+        "capabilities.add",
+        "ephemeral-storage",
+        "livenessProbe",
+        "PEP bypass",
+        "kube-dns",
+        "100.64.0.0/10",
+    ):
+        assert any(expected in e for e in errs), (
+            f"Missing expected violation '{expected}' in {errs}"
+        )
 
 
-def test_kyverno_policies_and_pod_admission_fixtures_100pct_tamper_rejection() -> None:
-    policies = []
-    for path in sorted((K8S_DIR / "kyverno").glob("*.yaml")):
-        policies.extend(load_yaml_documents(path))
+def test_kyverno_policies_and_real_fixture_admission_evaluation() -> None:
+    repo = FilesystemManifestRepository(K8S_DIR)
+    attestations = InMemoryAttestationRegistry(
+        signed_images={SIGNED_TARGET_IMAGE},
+        attested_images={SIGNED_TARGET_IMAGE},
+    )
+    admit_uc = EvaluateAdmissionFixtureUseCase(repo, attestations)
 
-    assert audit_kyverno_policies(policies) == []
+    # Positive signed fixture admitted with zero synthetic annotations
+    good = admit_uc.execute("good-signed-pod.yaml")
+    assert good.admitted is True and good.violations == ()
 
-    # Positive fixture admitted
-    good_pod = load_yaml_documents(K8S_DIR / "kyverno" / "fixtures" / "good-signed-pod.yaml")[0]
-    good_verdict = evaluate_pod_admission(good_pod)
-    assert good_verdict.admitted is True
-    assert good_verdict.violations == ()
+    # Unsigned GHCR fixture (passes policy 03, directly caught by policies 01 + 02!)
+    unsigned_ghcr = admit_uc.execute("bad-unsigned-ghcr-pod.yaml")
+    assert unsigned_ghcr.admitted is False
+    assert any("cra-shield-verify-cosign-signature" in v for v in unsigned_ghcr.violations)
+    assert any("cra-shield-verify-cyclonedx-sbom" in v for v in unsigned_ghcr.violations)
 
-    # Negative fixtures 100% rejected (unsigned, root, mutable :latest tag)
-    for bad_name in ("bad-unsigned-pod.yaml", "bad-root-pod.yaml", "bad-mutable-tag-pod.yaml"):
-        bad_pod = load_yaml_documents(K8S_DIR / "kyverno" / "fixtures" / bad_name)[0]
-        verdict = evaluate_pod_admission(bad_pod)
-        assert verdict.admitted is False, f"{bad_name} must be rejected by Kyverno admission"
-        assert len(verdict.violations) >= 1
+    # Foreign unsigned image ALSO caught by 01 + 02 (imageReferences: ["*"]) + 03
+    foreign = admit_uc.execute("bad-unsigned-pod.yaml")
+    assert foreign.admitted is False
+    assert any("cra-shield-verify-cosign-signature" in v for v in foreign.violations)
+    assert any("cra-shield-enforce-restricted-security" in v for v in foreign.violations)
 
-    # Negative Kyverno policy audit assertions
+    # Root, container-override bypass, and mutable :latest fixtures 100% rejected
+    for bad_fixture in (
+        "bad-root-pod.yaml",
+        "bad-container-override-pod.yaml",
+        "bad-mutable-tag-pod.yaml",
+    ):
+        res = admit_uc.execute(bad_fixture)
+        assert res.admitted is False, f"{bad_fixture} must be rejected"
+
+    # Negative Kyverno policy structure audit
     weak_policies = [
         {
             "metadata": {"name": "cra-shield-verify-cosign-signature"},
@@ -124,46 +227,69 @@ def test_kyverno_policies_and_pod_admission_fixtures_100pct_tamper_rejection() -
         },
         {
             "metadata": {"name": "cra-shield-verify-cyclonedx-sbom"},
-            "spec": {"validationFailureAction": "Enforce", "failurePolicy": "Fail", "rules": []},
+            "spec": {
+                "validationFailureAction": "Enforce",
+                "failurePolicy": "Fail",
+                "rules": [
+                    {
+                        "verifyImages": [
+                            {
+                                "imageReferences": ["ghcr.io/only/*"],
+                                "attestations": [{"type": "https://cyclonedx.org/bom"}],
+                            }
+                        ]
+                    }
+                ],
+            },
+        },
+        {
+            "metadata": {"name": "cra-shield-enforce-restricted-security"},
+            "spec": {
+                "validationFailureAction": "Enforce",
+                "failurePolicy": "Fail",
+                "rules": [
+                    {
+                        "name": "require-hardened-containers-no-override",
+                        "validate": {
+                            "pattern": {"spec": {"containers": [{"securityContext": {}}]}}
+                        },
+                    }
+                ],
+            },
         },
     ]
     pol_errs = audit_kyverno_policies(weak_policies)
-    assert any("Missing Kyverno" in e for e in pol_errs)
-    assert any("validationFailureAction=Enforce" in e for e in pol_errs)
-    assert any("failurePolicy=Fail" in e for e in pol_errs)
-    assert any("OIDC issuer" in e for e in pol_errs)
-    assert any("cyclonedx.org/bom" in e for e in pol_errs)
+    for expected in (
+        "imageReferences must include '*'",
+        "OIDC attestor",
+        "anti-override",
+        "X(add)",
+    ):
+        assert any(expected in e for e in pol_errs), f"Expected '{expected}' in {pol_errs}"
 
 
-def test_falco_modern_ebpf_values_and_baseline_vs_tuned_noise_reduction() -> None:
+def test_falco_modern_ebpf_values_and_offline_noise_reduction_benchmark() -> None:
     helm_vals = load_yaml_documents(K8S_DIR / "falco" / "values-modern-ebpf.yaml")[0]
     assert helm_vals["driver"]["kind"] == "modern_ebpf"
     assert helm_vals["falco"]["json_output"] is True
+    assert helm_vals["falco"]["priority"] == "informational"
 
-    baseline_rules = load_yaml_list(K8S_DIR / "falco" / "rules-baseline.yaml")
-    tuned_rules = load_yaml_list(K8S_DIR / "falco" / "rules-tuned.yaml")
+    repo = FilesystemManifestRepository(K8S_DIR)
+    errors, cmp = BenchmarkFalcoTuningUseCase(repo).execute()
+    assert errors == []
 
-    assert validate_falco_ruleset_structure(baseline_rules) == []
-    assert validate_falco_ruleset_structure(tuned_rules) == []
+    # Baseline fires massive false positives AND misses EROFS/EACCES/RFC1918 attacks!
+    assert cmp.baseline.false_positive_rate_pct > 80.0
+    assert cmp.baseline.false_negatives > 0
 
-    trace = build_synthetic_syscall_trace()
-    assert len(trace) == 1000
+    # Tuned rules achieve 0.0% FPR AND 100.0% TPR including EROFS/EACCES/EPERM/RFC1918/LOLBin!
+    assert cmp.tuned.false_positives == 0
+    assert cmp.tuned.false_positive_rate_pct == 0.0
+    assert cmp.tuned.true_positives == 60
+    assert cmp.tuned.false_negatives == 0
+    assert cmp.tuned.detection_rate_pct == 100.0
 
-    before = evaluate_falco_rules_against_trace(baseline_rules, trace, label="baseline")
-    after = evaluate_falco_rules_against_trace(tuned_rules, trace, label="tuned")
-
-    # Baseline fires heavy false positives on normal Python/Go container activity
-    assert before.false_positives > 800
-    assert before.false_positive_rate_pct > 80.0
-
-    # Tuned rules achieve 0.0% FPR while preserving 100.0% true-positive detection!
-    assert after.false_positives == 0
-    assert after.false_positive_rate_pct == 0.0
-    assert after.true_positives == 50
-    assert after.false_negatives == 0
-    assert after.detection_rate_pct == 100.0
-
-    # Negative validation paths for Falco structure & unmatched rule/event paths
+    # Negative validation paths for Falco structure & unmatched rules
     bad_rules = [
         "not-a-dict",
         {"list": "empty_list", "items": []},
@@ -171,20 +297,33 @@ def test_falco_modern_ebpf_values_and_baseline_vs_tuned_noise_reduction() -> Non
         {"rule": "broken", "priority": "NOPE"},
         {"unknown_key": 1},
     ]
-    errs = validate_falco_ruleset_structure(bad_rules)  # type: ignore[arg-type]
-    assert len(errs) >= 5
+    assert len(validate_falco_ruleset_structure(bad_rules)) >= 5  # type: ignore[arg-type]
     assert validate_falco_ruleset_structure([]) == ["Falco ruleset must define at least one rule"]
 
-    # Unmatched condition branch & missed malicious event branch
     missed = evaluate_falco_rules_against_trace(
         [{"rule": "noop", "condition": "unknown_evt"}],
-        [SyscallEvent("open_read", "cra-shield", "agentguard", "x", "/etc/hosts", "file", True)],
+        [
+            SyscallEvent(
+                "open_read",
+                "cra-shield",
+                "agentguard",
+                "agentguard",
+                "x",
+                "/x",
+                "",
+                "/etc/hosts",
+                "file",
+                False,
+                True,
+                True,
+            )
+        ],
         label="noop",
     )
     assert missed.false_negatives == 1 and missed.true_positives == 0
 
 
-def test_loader_rejects_malformed_yaml_shapes(tmp_path: Path) -> None:
+def test_yaml_loaders_reject_malformed_shapes(tmp_path: Path) -> None:
     list_doc = tmp_path / "list.yaml"
     list_doc.write_text("- a\n- b\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Expected YAML mapping"):

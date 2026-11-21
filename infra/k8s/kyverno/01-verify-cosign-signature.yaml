@@ -7,9 +7,9 @@ metadata:
     policies.kyverno.io/category: Supply Chain Security
     policies.kyverno.io/severity: high
     policies.kyverno.io/description: >-
-      Blocks any unsigned or tampered container image in namespace cra-shield by
-      verifying Sigstore Cosign keyless OIDC signatures issued exclusively by this
-      repository's reusable-cra-supply-chain.yml workflow on tagged releases.
+      Blocks ANY unsigned, foreign-registry, or tampered container image in namespace
+      cra-shield by verifying Sigstore Cosign keyless OIDC signatures issued exclusively
+      by this repository's reusable-cra-supply-chain.yml workflow on tagged releases.
 spec:
   validationFailureAction: Enforce
   background: false
@@ -26,7 +26,7 @@ spec:
                 - cra-shield
       verifyImages:
         - imageReferences:
-            - "ghcr.io/jaisato/cra-shield-*"
+            - "*"
           required: true
           mutateDigest: true
           verifyDigest: true
@@ -35,6 +35,6 @@ spec:
               entries:
                 - keyless:
                     issuer: "https://token.actions.githubusercontent.com"
-                    subjectRegExp: "^https://github\\.com/jaisato/cra-shield-agentguard/\\.github/workflows/reusable-cra-supply-chain\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$"
+                    subjectRegExp: "^https://github\\.com/jaisato/cra-shield-agentguard/\\.github/workflows/reusable-cra-supply-chain\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
                     rekor:
                       url: "https://rekor.sigstore.dev"
