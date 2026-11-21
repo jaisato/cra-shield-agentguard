@@ -1,0 +1,78 @@
+{
+  "cra_art14_pipeline": {
+    "art14_alerts_triggered": 1,
+    "elapsed_ms": 46.302,
+    "intel_feeds": "deterministic_in_memory_stubs",
+    "open_art14_kev_count": 1,
+    "persistence_backend": "sqlite_temporary",
+    "simulated_alert_ref": "simulated://cra-art14/CVE-2026-44102",
+    "sla_max_seconds": 60,
+    "vex_bom_format": "CycloneDX",
+    "vex_spec_version": "1.6",
+    "vex_vulnerability_id": "CVE-2026-44102"
+  },
+  "execution_scope": "in_process_correlator_sqlite_plus_offline_kyverno_policy_auditor",
+  "generated_at": "2026-11-21T02:16:10Z",
+  "kyverno_admission_control": {
+    "adverse_fixtures_rejected": 5,
+    "adverse_fixtures_tested": 5,
+    "cluster_manifest_violations": 0,
+    "evaluation_mode": "offline_policy_auditor_with_in_memory_attestations",
+    "fixtures": {
+      "bad-container-override-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-container-override/bypass-attempt: container runAsNonRoot override to false forbidden",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-container-override/bypass-attempt: container runAsUser override to <=0 forbidden",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-container-override/bypass-attempt: capabilities.add must be empty"
+        ]
+      },
+      "bad-mutable-tag-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-verify-cosign-signature: Cosign OIDC signature verification failed for ghcr.io/jaisato/cra-shield-target-agent:latest",
+          "cra-shield-verify-cyclonedx-sbom: CycloneDX 1.6 SBOM attestation missing for ghcr.io/jaisato/cra-shield-target-agent:latest",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-mutable-tag/target-agent: image 'ghcr.io/jaisato/cra-shield-target-agent:latest' must use immutable ghcr.io @sha256 digest"
+        ]
+      },
+      "bad-root-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container: automountServiceAccountToken must be false",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container: securityContext.runAsNonRoot must be true",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container: securityContext.runAsUser must be a positive integer",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container: securityContext.seccompProfile.type must be RuntimeDefault",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container/target-agent-baseline: allowPrivilegeEscalation must be false",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container/target-agent-baseline: readOnlyRootFilesystem must be true",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container/target-agent-baseline: capabilities.drop must include 'ALL'"
+        ]
+      },
+      "bad-unsigned-ghcr-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-verify-cosign-signature: Cosign OIDC signature verification failed for ghcr.io/jaisato/cra-shield-target-agent:v0.1.0@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "cra-shield-verify-cyclonedx-sbom: CycloneDX 1.6 SBOM attestation missing for ghcr.io/jaisato/cra-shield-target-agent:v0.1.0@sha256:9999999999999999999999999999999999999999999999999999999999999999"
+        ]
+      },
+      "bad-unsigned-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-verify-cosign-signature: Cosign OIDC signature verification failed for docker.io/library/alpine:3.20@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cra-shield-verify-cyclonedx-sbom: CycloneDX 1.6 SBOM attestation missing for docker.io/library/alpine:3.20@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-unsigned-image/tampered: image 'docker.io/library/alpine:3.20@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' must use immutable ghcr.io @sha256 digest"
+        ]
+      },
+      "good-signed-pod.yaml": {
+        "admitted": true,
+        "violations": []
+      }
+    },
+    "good_signed_pod_admitted": true,
+    "tamper_rejection_rate_pct": 100.0
+  },
+  "methodology_notes": [
+    "CRA Correlator executes real SQLAlchemy persistence (SQLite) and real domain correlation + CycloneDX 1.6 VEX generation with deterministic in-memory EUVD/CISA/OSV feed stubs and simulated alert dispatch (zero external network jitter).",
+    "Kyverno admission evaluation audits actual repository YAML policies against all 6 Pod fixtures using k8s_security_validator's offline policy engine + InMemoryAttestationRegistry; live cluster admission runs via infra/k8s/deploy-local-k8s.sh."
+  ],
+  "sla_passed": true
+}

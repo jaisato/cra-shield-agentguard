@@ -45,7 +45,7 @@ class McpGatewayPort(Protocol):
         tool_name: str,
         arguments: dict[str, Any],
         estimated_tokens: int,
-    ) -> tuple[dict[str, Any], float]: ...
+    ) -> tuple[dict[str, Any], float, int]: ...
 
 
 class OutputGuardPort(Protocol):

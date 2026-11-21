@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: help dev down logs compose-config test test-contracts test-mcp-server test-target-agent test-cra-cli test-cra-correlator test-agentguard test-k8s-security lint coverage
+.PHONY: help dev down logs compose-config test test-contracts test-mcp-server test-target-agent test-cra-cli test-cra-correlator test-agentguard test-k8s-security test-evals run-redteam run-benchmarks lint coverage
 
 help: ## Display available development and verification commands
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
@@ -37,15 +37,27 @@ test-agentguard: ## Run Go AgentGuard PEP race tests & >=95% coverage gate
 test-k8s-security: ## Run Kubernetes Restricted PSS, Kyverno & Falco eBPF verification suite (>=95% coverage)
 	cd tests/k8s_security && uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
 
-lint: ## Run linters across active services and contract suites
+test-evals: ## Run OWASP red-team harness Hexagonal unit tests (>=95% coverage)
+	cd evals && uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
+
+run-redteam: ## Execute live 180-probe OWASP LLM 2026 & Agentic red-team gate against compiled stack
+	cd evals && uv run python -m redteam_eval.infrastructure.cli
+
+run-benchmarks: ## Execute proxy latency (live Go PEP), supply-chain E2E (SQLite/offline Kyverno), and Falco noise (offline replay) benchmarks
+	cd evals && uv run python ../benchmarks/proxy-latency/run_latency_benchmark.py
+	cd services/cra-correlator && uv run python ../../benchmarks/supply-chain-e2e/run_supply_chain_benchmark.py
+	cd tests/k8s_security && uv run python ../../benchmarks/falco-noise/run_falco_noise_benchmark.py
+
+lint: ## Run linters across active services, evals, benchmarks, and contract suites
 	cd tests/contracts && uv run ruff check src tests
 	cd tests/k8s_security && uv run ruff check src tests
+	cd evals && uv run ruff check src tests ../benchmarks
 	cd services/mcp-server && uv run ruff check src tests
 	cd services/target-agent && uv run ruff check src tests
 	cd tools/cra-evidence-cli && uv run ruff check src tests
 	cd services/cra-correlator && uv run ruff check src tests
 	cd services/agentguard && go vet ./...
 
-test: test-contracts test-mcp-server test-target-agent test-cra-cli test-cra-correlator test-agentguard test-k8s-security ## Run all service test suites with >=95% coverage gates
+test: test-contracts test-mcp-server test-target-agent test-cra-cli test-cra-correlator test-agentguard test-k8s-security test-evals ## Run all service test suites with >=95% coverage gates
 
 coverage: test ## Verify >=95% coverage threshold across the entire repository
