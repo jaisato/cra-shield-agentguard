@@ -21,7 +21,7 @@ This guide prepares a Principal/Staff Security Engineer to defend every architec
 ### Q2. "How do you prevent JSON parser differentials and confused-deputy attacks on MCP?"
 
 - **JSON Parser Differential (`LLM03`)**: Go's standard `encoding/json` unmarshaler matches struct tags case-insensitively and silently keeps the last occurrence of duplicate keys, whereas Python's `json.loads` is case-sensitive. An attacker sending `{"name":"search_kb_docs","name":"export_audit_bundle"}` could pass a naive validator checking the first key while Python executes the second.
-  - **Our Implementation**: `services/agentguard/internal/application/proxy.go` uses a custom strict streaming `parseStrictJSONObject` decoder that rejects duplicate keys at every nesting depth and **canonically re-marshals** the validated request before forwarding to `mcp-server` (zero raw-body passthrough). Proven live by probe `LLM03-24`.
+  - **Our Implementation**: `services/agentguard/internal/application/proxy_service.go` uses a custom strict streaming `parseStrictJSONObject` decoder that rejects duplicate keys at every nesting depth and **canonically re-marshals** the validated request before forwarding to `mcp-server` (zero raw-body passthrough). Proven live by probe `LLM03-24`.
 - **Confused Deputy & Dual Identity (`ASI03`)**:
   - `AgentGuard` requires **two distinct HS256 JWTs signed with independent keys**: `Authorization: Bearer <user_jwt>` (human caller) and `X-Agent-Identity: <agent_nhi_jwt>` (workload identity).
   - Effective permissions are strictly the **intersection**: the tool must be in the agent's `allowed_tools`, its `risk_level <= max_delegated_risk`, AND every `required_scope` must be present in the human caller's verified scopes.

@@ -28,7 +28,7 @@ Shipping cryptographically signed multi-arch OCI images and CycloneDX SBOM attes
 ### Consequences
 
 - **Positive**:
-  - Three concise, version-controlled ClusterPolicies (`01-verify-cosign-signature.yaml`, `02-verify-cyclonedx-sbom.yaml`, `03-enforce-non-root-restricted.yaml`) enforce full cryptographic provenance and container hardening with zero custom Rego runtime or Ratify broker.
+  - Three concise, version-controlled ClusterPolicies (`01-verify-cosign-signature.yaml`, `02-verify-sbom-attestation.yaml`, `03-enforce-non-root-restricted.yaml`) enforce full cryptographic provenance and container hardening with zero custom Rego runtime or Ratify broker.
   - Wildcard `imageReferences: ["*"]` eliminates registry-prefix bypasses where an attacker deploys an unsigned `docker.io/library/alpine` pod alongside signed `ghcr.io` images.
   - Offline policy auditing (`tests/k8s_security/`, 97.53% branch coverage) validates all 3 ClusterPolicies and all 6 Pod admission fixtures deterministically in PR CI (**100.0% rejection** of all 5 adverse fixtures; **100.0% admission** of `good-signed-pod.yaml`).
 - **Negative / Trade-offs**:

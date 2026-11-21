@@ -14,7 +14,7 @@ Under **EU CRA Article 14** (applicable from September 11, 2026), manufacturers 
 
 ## Decision Drivers
 
-- **EU Regulatory Authority**: Prioritize the official **ENISA European Vulnerability Database (EUVD)** (`/api/kev/dump` with `/api/exploitedvulnerabilities` paginated fallback) to record canonical `EUVD-YYYY-NNNN` IDs alongside CVEs.
+- **EU Regulatory Authority**: Prioritize the official **ENISA European Vulnerability Database (EUVD)** (`/api/kev/dump` with `/api/exploitedvulnerabilities` fallback) to record canonical `EUVD-YYYY-NNNN` IDs alongside CVEs.
 - **Exact PURL Package-Version Resolution**: Use **OSV** (`/v1/querybatch` with chunking/pagination + `/v1/vulns/{id}` hydration + deterministic CVSS v3.1 vector scoring) to map SBOM PURLs to exact affected CVEs with near-zero CPE fuzzy-matching false positives.
 - **Failover with Fail-Closed Double-Outage Guard**: Cross-verify active exploitation with **CISA KEV** so either feed failing degrades gracefully with an explicit telemetry flag (`euvd_degraded` / `cisa_degraded`), while **both** failing aborts fail-closed (`IntelFeedUnavailableError`, HTTP 503).
 

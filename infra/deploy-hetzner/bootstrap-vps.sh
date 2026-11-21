@@ -41,9 +41,9 @@ fi
 
 ARCH="$(dpkg --print-architecture)"
 # shellcheck source=/dev/null
-VERSION_CODENAME="$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")"
+UBUNTU_SUITE="$(. /etc/os-release && printf '%s' "${UBUNTU_CODENAME:-$VERSION_CODENAME}")"
 cat <<EOF >/etc/apt/sources.list.d/docker.list
-deb [arch=${ARCH} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable
+deb [arch=${ARCH} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${UBUNTU_SUITE} stable
 EOF
 
 apt-get update -qq
@@ -62,8 +62,9 @@ cat <<'EOF' >/etc/docker/daemon.json
   "no-new-privileges": true
 }
 EOF
-systemctl enable --now docker
-systemctl reload docker || systemctl restart docker
+systemctl enable docker
+# Restart (not SIGHUP reload) so no-new-privileges and log-driver take effect immediately.
+systemctl restart docker
 
 echo "[4/6] Creating dedicated non-root deploy user and ${DEPLOY_DIR}..."
 if ! id -u "$DEPLOY_USER" >/dev/null 2>&1; then
@@ -81,11 +82,19 @@ ufw allow OpenSSH
 if [[ "$TUNNEL_ONLY" == "false" ]]; then
   ufw allow 80/tcp
   ufw allow 443/tcp
+else
+  # Remove any previously opened HTTP/HTTPS rules when transitioning to --tunnel-only
+  ufw --force delete allow 80/tcp >/dev/null 2>&1 || true
+  ufw --force delete allow 443/tcp >/dev/null 2>&1 || true
 fi
 ufw --force enable
 
-echo "[6/6] Enabling fail2ban & unattended security upgrades..."
+echo "[6/6] Enabling fail2ban & deterministic unattended security upgrades..."
 systemctl enable --now fail2ban
+cat <<'EOF' >/etc/apt/apt.conf.d/20auto-upgrades
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
 dpkg-reconfigure -f noninteractive unattended-upgrades
 
 echo "Bootstrap complete! Next steps:"

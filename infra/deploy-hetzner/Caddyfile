@@ -3,8 +3,9 @@
 	admin off
 }
 
-# Local loopback healthcheck listener for container HEALTHCHECK
+# Local loopback-only healthcheck listener for container HEALTHCHECK
 :8088 {
+	bind 127.0.0.1
 	handle /healthz {
 		header Content-Type application/json
 		respond `{"status":"ok","service":"caddy-edge"}` 200
@@ -15,7 +16,11 @@
 {$APP_DOMAIN:cra-shield-agentguard.jasato.com} {
 	encode zstd gzip
 
+	# Explicit defer guarantees Caddy overwrites headers post-upstream without duplicating
+	# security headers emitted by posture-console/security-headers.conf, while still
+	# applying HSTS and defense-in-depth headers to edge-generated responses (e.g. 403).
 	header {
+		defer
 		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"

@@ -65,12 +65,12 @@ flowchart LR
         Identity["ResolveEffectiveIdentity\n(ASI03 Dual-JWT + Header Binding +\nLeast-Agency Scope Intersection)"]
         Validator["ValidateToolArguments\n(LLM03 Strict Schema, Traversal,\nSQLi, SSRF Allowlist)"]
         Sanitizer["SanitizeText / SanitizeJSONValue\n(LLM02 Mod-23 DNI, Mod-97 IBAN, Luhn PAN,\nSecrets · LLM08 Canary/ZWSP Block)"]
-        Ports["Domain Ports\n(TokenVerifierPort, CircuitBreakerStorePort,\nUpstreamMcpPort, AuditLogPort, MetricsPort)"]
+        Ports["Domain Ports\n(TokenVerifierPort, CircuitBreakerStorePort,\nMcpUpstreamPort, AuditLogPort, MetricsPort)"]
     end
 
     subgraph Outbound["Outbound Adapters (internal/infrastructure)"]
         JWT["jwtauth.HS256Verifier\n(Dual-Key, iat/nbf/crit)"]
-        Policy["policy.YAMLPolicyLoader"]
+        Policy["policy.LoadFromFile / ParseBytes"]
         Store["store.Redis / Memory\n(LLM06 Atomic Lua Circuit Breakers)"]
         Upstream["upstream.HttpMcpClient"]
         Tel["telemetry.AuditLog + Prometheus"]

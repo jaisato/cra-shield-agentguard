@@ -131,8 +131,8 @@ bash infra/k8s/deploy-local-k8s.sh
 Production artifacts live in [`infra/deploy-hetzner/`](infra/deploy-hetzner/) and [`.github/workflows/deploy-hetzner.yml`](.github/workflows/deploy-hetzner.yml):
 
 - **VPS Bootstrap (`Ubuntu 24.04 LTS`, CX22/CAX11):** `sudo bash infra/deploy-hetzner/bootstrap-vps.sh --tunnel-only` (installs native Docker, configures UFW default-deny firewall, `fail2ban`, unattended upgrades, Docker log rotation, and non-root `deploy` user).
-- **Zero-Trust Edge:** `docker-compose.prod.yml` clears all internal host port bindings, enables Redis `--requirepass`, enforces `CRA_CORRELATOR_API_KEY`, `APP_ENV=production`, `ALLOW_BASELINE_MODE=false`, `AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER=false`, and fronts `posture-console` (strict 4-route `/api` allowlist + CSP) via **Caddy** (Auto-TLS + HSTS + `/metrics` blocked) or **Cloudflare Zero Trust Tunnel** (`--profile cloudflare-tunnel`).
-- **Fail-Closed Cryptographic CD:** `.github/workflows/deploy-hetzner.yml` verifies Sigstore **Cosign keyless OIDC signatures AND CycloneDX 1.6 SBOM attestations** on all 5 GHCR images **before** connecting to Hetzner over SSH (`StrictHostKeyChecking=yes`), then smoke-tests `https://cra-shield-agentguard.jasato.com/healthz`.
+- **Zero-Trust Edge:** `docker-compose.prod.yml` clears all internal host port bindings and `build:` contexts, isolates `agentguard` strictly inside `internal_net`, enables Redis `--requirepass`, enforces `CRA_CORRELATOR_API_KEY`, `APP_ENV=production` across all backend services, `ALLOW_BASELINE_MODE=false`, `AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER=false`, and fronts `posture-console` (strict 4-route `/api` allowlist + CSP) via mutually exclusive edge profiles: **Cloudflare Zero Trust Tunnel** (`--profile cloudflare-tunnel`, zero open inbound 80/443) or **Caddy Auto-TLS** (`--profile direct-tls`).
+- **Anti-TOCTOU Fail-Closed Cryptographic CD:** `.github/workflows/deploy-hetzner.yml` resolves immutable `@sha256:` digests, verifies Sigstore **Cosign keyless OIDC signatures AND CycloneDX 1.6 SBOM attestations** on all 5 pinned digests **before** connecting to Hetzner over SSH (`StrictHostKeyChecking=yes`), deploys only the verified digests, logs out of GHCR on exit, and smoke-tests `https://cra-shield-agentguard.jasato.com/healthz`.
 
 Full operator & rollback runbook: [infra/deploy-hetzner/README.md](infra/deploy-hetzner/README.md).
 
@@ -162,7 +162,7 @@ Full operator & rollback runbook: [infra/deploy-hetzner/README.md](infra/deploy-
 - [x] **PR #7 (Phase 3B)**: Kubernetes PSS Restricted, Kyverno `3.4.4`, Falco `modern_ebpf` noise tuning & auditor (`tests/k8s_security`, 97.53% cov).
 - [x] **PR #8 (Phase 4A)**: 180-probe live OWASP Red-Team harness (`evals/`, 98.44% cov), CI release gate, and 3 quantitative benchmarks.
 - [x] **PR #9 (Phase 4B)**: `apps/posture-console` (React 19 + TS Hexagonal UI, Art. 14 timers, Attack Sandbox, strict Nginx allowlist, 98.93% lines / 100% funcs).
-- [x] **PR #10 (Phase 4C)**: Hetzner EU VPS + Cloudflare deployment overlay, Cosign-verified CD workflow, 4 MADR ADRs, C4 diagrams, interview defense & E2E verification.
+- [x] **PR #11 (Phase 4C)**: Hetzner EU VPS + Cloudflare deployment overlay, Cosign digest-pinned CD workflow, 4 MADR ADRs, C4 diagrams, interview defense & E2E verification.
 
 ---
 
