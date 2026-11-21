@@ -1,0 +1,36 @@
+# Untuned Baseline Falco Rules (High Alert Noise — Before Tuning Benchmark)
+# Demonstrates why generic container rules generate excessive false positives on Python/Go
+# microservices (healthchecks, stdlib imports, /etc/resolv.conf reads, legitimate API calls).
+- list: cra_shell_binaries
+  items: [sh, bash, dash, ash, zsh, python, python3]
+
+- macro: any_container
+  condition: container.id != host
+
+- rule: Baseline Any Process Exec in Container
+  desc: Fires on any execve inside a container including healthcheck probes and uvicorn workers.
+  condition: spawned_process and any_container and proc.name in (cra_shell_binaries)
+  output: "Baseline container process exec (ns=%k8s.ns.name pod=%k8s.pod.name proc=%proc.name cmd=%proc.cmdline)"
+  priority: WARNING
+  tags: [baseline, container, process]
+
+- rule: Baseline Any Read Under /etc in Container
+  desc: Fires on any open_read under /etc including routine /etc/hosts, /etc/resolv.conf, and CA bundles.
+  condition: open_read and any_container and fd.name startswith /etc/
+  output: "Baseline /etc read in container (ns=%k8s.ns.name pod=%k8s.pod.name proc=%proc.name file=%fd.name)"
+  priority: WARNING
+  tags: [baseline, container, filesystem]
+
+- rule: Baseline Any Outbound Network Connection
+  desc: Fires on every outbound TCP/UDP connect from any container including normal PEP/DB/DNS traffic.
+  condition: outbound and any_container and fd.type in (ipv4, ipv6)
+  output: "Baseline outbound network connect (ns=%k8s.ns.name pod=%k8s.pod.name proc=%proc.name conn=%fd.name)"
+  priority: WARNING
+  tags: [baseline, container, network]
+
+- rule: Baseline Any File Write in Container
+  desc: Fires on any open_write inside a container including expected /tmp scratch writes.
+  condition: open_write and any_container
+  output: "Baseline file write in container (ns=%k8s.ns.name pod=%k8s.pod.name proc=%proc.name file=%fd.name)"
+  priority: WARNING
+  tags: [baseline, container, filesystem]

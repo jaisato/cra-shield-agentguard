@@ -1,0 +1,40 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: cra-shield-verify-cosign-signature
+  annotations:
+    policies.kyverno.io/title: Verify Cosign Keyless OIDC Signature (EU CRA / NIS2)
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      Blocks any unsigned or tampered container image in namespace cra-shield by
+      verifying Sigstore Cosign keyless OIDC signatures issued exclusively by this
+      repository's reusable-cra-supply-chain.yml workflow on tagged releases.
+spec:
+  validationFailureAction: Enforce
+  background: false
+  webhookTimeoutSeconds: 30
+  failurePolicy: Fail
+  rules:
+    - name: verify-github-oidc-cosign-signature
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - cra-shield
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/jaisato/cra-shield-*"
+          required: true
+          mutateDigest: true
+          verifyDigest: true
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    issuer: "https://token.actions.githubusercontent.com"
+                    subjectRegExp: "^https://github\\.com/jaisato/cra-shield-agentguard/\\.github/workflows/reusable-cra-supply-chain\\.yml@refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+$"
+                    rekor:
+                      url: "https://rekor.sigstore.dev"

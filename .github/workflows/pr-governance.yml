@@ -129,6 +129,22 @@ jobs:
           echo "AgentGuard Go coverage: ${total}%"
           awk -v c="$total" 'BEGIN { exit (c + 0 >= 95.0 ? 0 : 1) }'
 
+  k8s-kyverno-falco-security-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Validate K8s manifests, Kyverno policies, Falco noise tuning & shell syntax (>=95% coverage)
+        run: |
+          bash -n infra/k8s/deploy-local-k8s.sh
+          cd tests/k8s_security
+          uv sync --locked
+          uv run ruff check src tests
+          uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
+
   docker-compose-validate:
     runs-on: ubuntu-latest
     permissions:

@@ -1,0 +1,85 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: cra-shield-enforce-restricted-security
+  annotations:
+    policies.kyverno.io/title: Enforce Non-Root, Read-Only RootFS & Immutable Digest
+    policies.kyverno.io/category: Pod Security Standards (Restricted)
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      Blocks root containers, privilege escalation, Linux capabilities, writable root
+      filesystems, automounted Kubernetes API tokens, and mutable image tags in cra-shield.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  failurePolicy: Fail
+  rules:
+    - name: require-non-root-and-seccomp
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - cra-shield
+      validate:
+        message: "Pods in cra-shield must set runAsNonRoot: true, runAsUser > 0, and seccompProfile RuntimeDefault."
+        pattern:
+          spec:
+            automountServiceAccountToken: false
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: ">0"
+              seccompProfile:
+                type: RuntimeDefault
+    - name: require-hardened-containers
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - cra-shield
+      validate:
+        message: "All containers, initContainers, and ephemeralContainers must set allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, and drop ALL capabilities."
+        pattern:
+          spec:
+            containers:
+              - securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop:
+                      - ALL
+            =(initContainers):
+              - securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop:
+                      - ALL
+            =(ephemeralContainers):
+              - securityContext:
+                  allowPrivilegeEscalation: false
+                  readOnlyRootFilesystem: true
+                  capabilities:
+                    drop:
+                      - ALL
+    - name: require-immutable-image-digest
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - cra-shield
+      validate:
+        message: "All images in cra-shield must reference an immutable @sha256 digest from ghcr.io/jaisato/."
+        pattern:
+          spec:
+            containers:
+              - image: "ghcr.io/jaisato/cra-shield-*@sha256:*"
+            =(initContainers):
+              - image: "ghcr.io/jaisato/cra-shield-*@sha256:*"
+            =(ephemeralContainers):
+              - image: "ghcr.io/jaisato/cra-shield-*@sha256:*"
