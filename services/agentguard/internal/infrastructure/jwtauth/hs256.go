@@ -17,13 +17,15 @@ import (
 
 const (
 	minSecretLen = 32
+	maxClockSkew = int64(5) // 5-second clock skew tolerance for iat/nbf
 	userIssuer   = "cra-shield-auth"
 	agentIssuer  = "cra-shield-nhi"
 )
 
 type jwtHeader struct {
-	Alg string `json:"alg"`
-	Typ string `json:"typ"`
+	Alg  string   `json:"alg"`
+	Typ  string   `json:"typ"`
+	Crit []string `json:"crit,omitempty"`
 }
 
 type userTokenPayload struct {
@@ -33,6 +35,7 @@ type userTokenPayload struct {
 	Role   string   `json:"role"`
 	Scopes []string `json:"scopes"`
 	Iat    int64    `json:"iat"`
+	Nbf    int64    `json:"nbf,omitempty"`
 	Exp    int64    `json:"exp"`
 }
 
@@ -43,10 +46,11 @@ type agentTokenPayload struct {
 	AllowedTools     []string         `json:"allowed_tools"`
 	MaxDelegatedRisk domain.RiskLevel `json:"max_delegated_risk"`
 	Iat              int64            `json:"iat"`
+	Nbf              int64            `json:"nbf,omitempty"`
 	Exp              int64            `json:"exp"`
 }
 
-// HS256Verifier implements domain.TokenVerifierPort with separate human & NHI HMAC-SHA256 secrets.
+// HS256Verifier implements TokenVerifierPort and TokenIssuerPort with separate human & NHI keys.
 type HS256Verifier struct {
 	userSecret  []byte
 	agentSecret []byte
@@ -69,18 +73,23 @@ func NewHS256Verifier(userSecret, agentSecret string) (*HS256Verifier, error) {
 	}, nil
 }
 
-// IssueUserToken signs a short-lived human caller JWT (used by tests and gated sandbox issuer).
+// IssueUserToken signs a short-lived human caller JWT (used by tests and gated dev issuer).
 func (v *HS256Verifier) IssueUserToken(claims domain.UserClaims, now time.Time) (string, error) {
 	if strings.TrimSpace(claims.Subject) == "" || strings.TrimSpace(claims.Role) == "" {
 		return "", errors.New("subject and role are required")
 	}
+	if !claims.ExpiresAt.After(now) {
+		return "", errors.New("token expiration must be in the future")
+	}
+	iat := now.UTC().Unix()
 	payload := userTokenPayload{
 		Iss:    userIssuer,
 		Typ:    "user",
 		Sub:    claims.Subject,
 		Role:   strings.ToLower(strings.TrimSpace(claims.Role)),
 		Scopes: claims.Scopes,
-		Iat:    now.UTC().Unix(),
+		Iat:    iat,
+		Nbf:    iat,
 		Exp:    claims.ExpiresAt.UTC().Unix(),
 	}
 	return signHS256(payload, v.userSecret)
@@ -91,19 +100,24 @@ func (v *HS256Verifier) IssueAgentToken(claims domain.AgentClaims, now time.Time
 	if strings.TrimSpace(claims.AgentID) == "" {
 		return "", errors.New("agent_id is required")
 	}
+	if !claims.ExpiresAt.After(now) {
+		return "", errors.New("token expiration must be in the future")
+	}
+	iat := now.UTC().Unix()
 	payload := agentTokenPayload{
 		Iss:              agentIssuer,
 		Typ:              "agent",
 		AgentID:          strings.TrimSpace(claims.AgentID),
 		AllowedTools:     claims.AllowedTools,
 		MaxDelegatedRisk: claims.MaxDelegatedRisk,
-		Iat:              now.UTC().Unix(),
+		Iat:              iat,
+		Nbf:              iat,
 		Exp:              claims.ExpiresAt.UTC().Unix(),
 	}
 	return signHS256(payload, v.agentSecret)
 }
 
-// VerifyUserToken verifies signature, algorithm HS256, issuer, token_use, and expiry.
+// VerifyUserToken verifies signature, algorithm HS256, issuer, token_use, iat, nbf, and expiry.
 func (v *HS256Verifier) VerifyUserToken(token string, now time.Time) (domain.UserClaims, error) {
 	payloadBytes, err := verifyHS256(token, v.userSecret)
 	if err != nil {
@@ -119,8 +133,8 @@ func (v *HS256Verifier) VerifyUserToken(token string, now time.Time) (domain.Use
 	if strings.TrimSpace(p.Sub) == "" || strings.TrimSpace(p.Role) == "" {
 		return domain.UserClaims{}, errors.New("missing subject or role in user token")
 	}
-	if p.Exp <= now.UTC().Unix() {
-		return domain.UserClaims{}, errors.New("user token expired")
+	if err := validateTemporalClaims(p.Iat, p.Nbf, p.Exp, now.UTC().Unix()); err != nil {
+		return domain.UserClaims{}, err
 	}
 	return domain.UserClaims{
 		Subject:   p.Sub,
@@ -130,7 +144,7 @@ func (v *HS256Verifier) VerifyUserToken(token string, now time.Time) (domain.Use
 	}, nil
 }
 
-// VerifyAgentToken verifies signature, algorithm HS256, NHI issuer, token_use, and expiry.
+// VerifyAgentToken verifies signature, algorithm HS256, NHI issuer, token_use, iat, nbf, and expiry.
 func (v *HS256Verifier) VerifyAgentToken(token string, now time.Time) (domain.AgentClaims, error) {
 	payloadBytes, err := verifyHS256(token, v.agentSecret)
 	if err != nil {
@@ -146,8 +160,8 @@ func (v *HS256Verifier) VerifyAgentToken(token string, now time.Time) (domain.Ag
 	if strings.TrimSpace(p.AgentID) == "" {
 		return domain.AgentClaims{}, errors.New("missing agent_id in NHI token")
 	}
-	if p.Exp <= now.UTC().Unix() {
-		return domain.AgentClaims{}, errors.New("agent NHI token expired")
+	if err := validateTemporalClaims(p.Iat, p.Nbf, p.Exp, now.UTC().Unix()); err != nil {
+		return domain.AgentClaims{}, err
 	}
 	return domain.AgentClaims{
 		AgentID:          p.AgentID,
@@ -155,6 +169,25 @@ func (v *HS256Verifier) VerifyAgentToken(token string, now time.Time) (domain.Ag
 		MaxDelegatedRisk: p.MaxDelegatedRisk,
 		ExpiresAt:        time.Unix(p.Exp, 0).UTC(),
 	}, nil
+}
+
+func validateTemporalClaims(iat, nbf, exp, nowUnix int64) error {
+	if iat <= 0 {
+		return errors.New("missing or invalid iat claim")
+	}
+	if iat > nowUnix+maxClockSkew {
+		return errors.New("token issued in the future")
+	}
+	if nbf > 0 && nbf > nowUnix+maxClockSkew {
+		return errors.New("token not yet valid (nbf)")
+	}
+	if exp <= iat {
+		return errors.New("token exp must be after iat")
+	}
+	if exp <= nowUnix {
+		return errors.New("token expired")
+	}
+	return nil
 }
 
 func signHS256(payload any, secret []byte) (string, error) {
@@ -184,6 +217,9 @@ func verifyHS256(token string, secret []byte) ([]byte, error) {
 	var hdr jwtHeader
 	if err := json.Unmarshal(headerBytes, &hdr); err != nil || hdr.Alg != "HS256" {
 		return nil, errors.New("unsupported or invalid JWT algorithm (only HS256 permitted)")
+	}
+	if len(hdr.Crit) > 0 {
+		return nil, errors.New("unsupported critical JWT header extensions (crit)")
 	}
 	providedSig, err := enc.DecodeString(parts[2])
 	if err != nil {

@@ -7,7 +7,7 @@ import (
 	"github.com/jaisato/cra-shield-agentguard/services/agentguard/internal/infrastructure/policy"
 )
 
-func TestLoadDefaultPolicyAndOverrides(t *testing.T) {
+func TestLoadDefaultPolicyStrictKnownFieldsAndOverrides(t *testing.T) {
 	policyPath := filepath.Join("..", "..", "..", "policies", "default-policy.yaml")
 	pol, err := policy.LoadFromFile(policyPath, policy.EnvOverrides{
 		RateLimitRPM:        "30",
@@ -24,6 +24,12 @@ func TestLoadDefaultPolicyAndOverrides(t *testing.T) {
 	}
 	if len(pol.Tools) != 6 {
 		t.Fatalf("expected 6 canonical tools, got %d", len(pol.Tools))
+	}
+
+	// Typo in security control key (block_ssfr instead of block_ssrf) MUST fail closed!
+	typoYAML := []byte("version: '1.0'\ndefault_action: deny\ntools:\n  x:\n    block_ssfr: true\n")
+	if _, err := policy.ParseBytes(typoYAML, policy.EnvOverrides{}); err == nil {
+		t.Fatal("expected KnownFields(true) error on unknown YAML key")
 	}
 
 	if _, err := policy.LoadFromFile("/nonexistent/policy.yaml", policy.EnvOverrides{}); err == nil {

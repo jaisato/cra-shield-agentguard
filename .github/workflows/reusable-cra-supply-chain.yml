@@ -91,7 +91,7 @@ jobs:
         run: |
           mkdir -p .cra-out
           uvx --from semgrep==1.105.0 semgrep scan \
-            --config p/python --config p/security-audit \
+            --config p/python --config p/golang --config p/security-audit \
             --sarif --output .cra-out/semgrep.sarif \
             "$CONTEXT_PATH"
           test -s .cra-out/semgrep.sarif

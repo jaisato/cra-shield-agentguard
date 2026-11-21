@@ -1,7 +1,8 @@
-// Package policy loads and validates declarative YAML AgentGuard PEP policies.
+// Package policy loads and strictly validates declarative YAML AgentGuard PEP policies.
 package policy
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,7 +19,7 @@ type EnvOverrides struct {
 	MaxToolCallsPerTurn string
 }
 
-// LoadFromFile reads, decodes, applies optional env overrides, and validates a Policy YAML file.
+// LoadFromFile reads, strictly decodes (rejecting unknown keys), applies overrides, and validates.
 func LoadFromFile(path string, overrides EnvOverrides) (*domain.Policy, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -27,10 +28,12 @@ func LoadFromFile(path string, overrides EnvOverrides) (*domain.Policy, error) {
 	return ParseBytes(raw, overrides)
 }
 
-// ParseBytes unmarshals YAML policy bytes, applies env overrides, and enforces Policy.Validate().
+// ParseBytes unmarshals YAML policy bytes with KnownFields(true) and enforces Policy.Validate().
 func ParseBytes(raw []byte, overrides EnvOverrides) (*domain.Policy, error) {
 	var pol domain.Policy
-	if err := yaml.Unmarshal(raw, &pol); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&pol); err != nil {
 		return nil, fmt.Errorf("failed parsing policy YAML: %w", err)
 	}
 	if err := applyOverrides(&pol, overrides); err != nil {

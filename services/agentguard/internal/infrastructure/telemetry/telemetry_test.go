@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jaisato/cra-shield-agentguard/services/agentguard/internal/domain"
@@ -45,4 +46,20 @@ func TestRingBufferAuditLogAndPrometheusMetrics(t *testing.T) {
 			t.Errorf("missing metric line %q in:\n%s", expected, out)
 		}
 	}
+
+	// Concurrent -race stress test on audit ring buffer and Prometheus metrics
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				log.Record(domain.AuditEvent{SessionID: "race", Decision: domain.DecisionAllow})
+				_ = log.ListRecent(5)
+				m.ObserveDecision(domain.DecisionAllow, domain.OwaspNone, "search_kb_docs", 0.5, 0)
+				_ = m.RenderPrometheus()
+			}
+		}()
+	}
+	wg.Wait()
 }

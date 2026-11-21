@@ -1,8 +1,10 @@
-// Package store implements OWASP LLM06 circuit breakers in-memory and over Redis RESP2.
+// Package store implements OWASP LLM06 circuit breakers in-memory and over atomic Redis Lua.
 package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sync"
 	"time"
@@ -38,7 +40,7 @@ func NewMemoryCircuitBreakerStore() *MemoryCircuitBreakerStore {
 	return NewMemoryCircuitBreakerStoreWithLimit(maxMemoryKeys)
 }
 
-// NewMemoryCircuitBreakerStoreWithLimit creates a bounded store with a configurable session cap.
+// NewMemoryCircuitBreakerStoreWithLimit creates a bounded store with a configurable key cap.
 func NewMemoryCircuitBreakerStoreWithLimit(maxKeys int) *MemoryCircuitBreakerStore {
 	if maxKeys <= 0 {
 		maxKeys = maxMemoryKeys
@@ -55,8 +57,21 @@ func (s *MemoryCircuitBreakerStore) Ping(_ context.Context) error {
 	return nil
 }
 
-// CheckAndRecord enforces RPM rate limit, max tool calls per turn, identical-call loop detection,
-// and per-session token budget (OWASP LLM06).
+// CheckRateLimitOnly enforces sliding-window RPM for non-tool endpoints (tools/list, /v1/sanitize).
+func (s *MemoryCircuitBreakerStore) CheckRateLimitOnly(
+	_ context.Context,
+	userSubject string,
+	rpm int,
+	now time.Time,
+) (*domain.PolicyVerdict, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nowUTC := now.UTC()
+	s.evictExpiredLocked(nowUTC)
+	return s.checkAndCommitRPMLocked(userSubject, rpm, nowUTC), nil
+}
+
+// CheckAndRecord enforces RPM, identical-call loop breaker, turn cap, and overflow-safe token budget.
 func (s *MemoryCircuitBreakerStore) CheckAndRecord(
 	_ context.Context,
 	req domain.CircuitCheckRequest,
@@ -67,32 +82,42 @@ func (s *MemoryCircuitBreakerStore) CheckAndRecord(
 	now := req.Now.UTC()
 	s.evictExpiredLocked(now)
 
-	// 1. Sliding-window RPM per human caller
 	rateKey := req.UserSubject
 	if rateKey == "" {
 		rateKey = req.SessionID
 	}
-	hits := pruneTimestamps(s.rateBuckets[rateKey], now.Add(-rpmWindow))
-	if len(hits) >= req.Limits.RateLimitRPM {
-		s.rateBuckets[rateKey] = hits
+	rpmHits := pruneTimestamps(s.rateBuckets[rateKey], now.Add(-rpmWindow))
+	if len(rpmHits) >= req.Limits.RateLimitRPM {
+		s.rateBuckets[rateKey] = rpmHits
 		return denyLLM06(fmt.Sprintf("Rate limit exceeded (%d requests/min)", req.Limits.RateLimitRPM)), nil
 	}
-	s.rateBuckets[rateKey] = append(hits, now)
 
-	sess, exists := s.sessions[req.SessionID]
+	// Scope session state by (userSubject, sessionID) to prevent cross-user session DoS
+	sessKey := scopedSessionKey(req.UserSubject, req.SessionID)
+	sess, exists := s.sessions[sessKey]
 	if !exists {
 		if len(s.sessions) >= s.maxKeys {
 			s.evictOldestSessionLocked()
 		}
 		sess = &sessionState{loopHits: make(map[string][]time.Time)}
-		s.sessions[req.SessionID] = sess
+		s.sessions[sessKey] = sess
 	}
 	sess.lastSeen = now
 
+	// Prune stale loop fingerprints so active long-lived sessions never accumulate unbounded keys
+	loopCutoff := now.Add(-loopWindow)
+	for fp, ts := range sess.loopHits {
+		pruned := pruneTimestamps(ts, loopCutoff)
+		if len(pruned) == 0 {
+			delete(sess.loopHits, fp)
+		} else {
+			sess.loopHits[fp] = pruned
+		}
+	}
+
 	// 2. Repeated identical tool-call loop detector
-	fpHits := pruneTimestamps(sess.loopHits[req.CallFingerprint], now.Add(-loopWindow))
+	fpHits := sess.loopHits[req.CallFingerprint]
 	if len(fpHits) >= req.Limits.MaxIdenticalCalls {
-		sess.loopHits[req.CallFingerprint] = fpHits
 		return denyLLM06(fmt.Sprintf("Repeated identical tool call loop detected (>%d identical calls to %q)", req.Limits.MaxIdenticalCalls, req.ToolName)), nil
 	}
 
@@ -103,16 +128,36 @@ func (s *MemoryCircuitBreakerStore) CheckAndRecord(
 		return denyLLM06(fmt.Sprintf("Max tool calls per turn exceeded (%d calls)", req.Limits.MaxToolCallsPerTurn)), nil
 	}
 
-	// 4. Per-session token budget
-	if sess.tokensUsed+req.EstimatedTokens > req.Limits.MaxTokensPerSession {
-		return denyLLM06(fmt.Sprintf("Session token budget exceeded (%d/%d tokens)", sess.tokensUsed+req.EstimatedTokens, req.Limits.MaxTokensPerSession)), nil
+	// 4. Overflow-safe per-session token budget check (subtraction prevents int64 wrap-around!)
+	if req.EstimatedTokens < 0 || req.EstimatedTokens > req.Limits.MaxTokensPerSession-sess.tokensUsed {
+		return denyLLM06(fmt.Sprintf("Session token budget exceeded (limit %d tokens)", req.Limits.MaxTokensPerSession)), nil
 	}
 
-	// Commit updated counters only when all checks pass
+	// Commit all counters atomically only after ALL checks succeed
+	if _, existed := s.rateBuckets[rateKey]; !existed && len(s.rateBuckets) >= s.maxKeys {
+		s.evictOldestRateBucketLocked()
+	}
+	s.rateBuckets[rateKey] = append(rpmHits, now)
 	sess.loopHits[req.CallFingerprint] = append(fpHits, now)
 	sess.turnTimestamps = append(turnHits, now)
 	sess.tokensUsed += req.EstimatedTokens
 	return nil, nil
+}
+
+func (s *MemoryCircuitBreakerStore) checkAndCommitRPMLocked(rateKey string, rpm int, now time.Time) *domain.PolicyVerdict {
+	if rateKey == "" {
+		rateKey = "anonymous"
+	}
+	hits := pruneTimestamps(s.rateBuckets[rateKey], now.Add(-rpmWindow))
+	if len(hits) >= rpm {
+		s.rateBuckets[rateKey] = hits
+		return denyLLM06(fmt.Sprintf("Rate limit exceeded (%d requests/min)", rpm))
+	}
+	if _, existed := s.rateBuckets[rateKey]; !existed && len(s.rateBuckets) >= s.maxKeys {
+		s.evictOldestRateBucketLocked()
+	}
+	s.rateBuckets[rateKey] = append(hits, now)
+	return nil
 }
 
 func (s *MemoryCircuitBreakerStore) evictExpiredLocked(now time.Time) {
@@ -147,6 +192,29 @@ func (s *MemoryCircuitBreakerStore) evictOldestSessionLocked() {
 	if oldestKey != "" {
 		delete(s.sessions, oldestKey)
 	}
+}
+
+func (s *MemoryCircuitBreakerStore) evictOldestRateBucketLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	for k, ts := range s.rateBuckets {
+		var latest time.Time
+		if len(ts) > 0 {
+			latest = ts[len(ts)-1]
+		}
+		if oldestKey == "" || latest.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = latest
+		}
+	}
+	if oldestKey != "" {
+		delete(s.rateBuckets, oldestKey)
+	}
+}
+
+func scopedSessionKey(userSubject, sessionID string) string {
+	sum := sha256.Sum256([]byte(userSubject + "\x00" + sessionID))
+	return hex.EncodeToString(sum[:12])
 }
 
 func pruneTimestamps(ts []time.Time, cutoff time.Time) []time.Time {

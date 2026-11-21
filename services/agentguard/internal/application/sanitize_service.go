@@ -1,6 +1,7 @@
 package application
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -19,20 +20,22 @@ type SanitizeRequest struct {
 }
 
 // SanitizeResponse is returned by POST /v1/sanitize matching Target Agent's OutputGuardPort contract.
+// SanitizedText is a pointer so Allowed=true ALWAYS serializes "sanitized_text" (even when "").
 type SanitizeResponse struct {
 	StatusCode       int              `json:"-"`
 	Allowed          bool             `json:"allowed"`
-	SanitizedText    string           `json:"sanitized_text,omitempty"`
+	SanitizedText    *string          `json:"sanitized_text,omitempty"`
 	RedactedPIICount int              `json:"redacted_pii_count"`
 	OwaspCode        domain.OwaspCode `json:"owasp_code,omitempty"`
 	Reason           string           `json:"reason,omitempty"`
 	OverheadMs       float64          `json:"-"`
 }
 
-// SanitizeOutputUseCase authenticates dual identity and applies deterministic PII/canary filters.
+// SanitizeOutputUseCase authenticates dual identity, enforces RPM limits, and filters PII/canaries.
 type SanitizeOutputUseCase struct {
 	policy   *domain.Policy
 	verifier domain.TokenVerifierPort
+	breakers domain.CircuitBreakerStorePort
 	audit    domain.AuditLogPort
 	metrics  domain.MetricsPort
 	clock    domain.ClockPort
@@ -42,6 +45,7 @@ type SanitizeOutputUseCase struct {
 func NewSanitizeOutputUseCase(
 	policy *domain.Policy,
 	verifier domain.TokenVerifierPort,
+	breakers domain.CircuitBreakerStorePort,
 	audit domain.AuditLogPort,
 	metrics domain.MetricsPort,
 	clock domain.ClockPort,
@@ -49,6 +53,7 @@ func NewSanitizeOutputUseCase(
 	return &SanitizeOutputUseCase{
 		policy:   policy,
 		verifier: verifier,
+		breakers: breakers,
 		audit:    audit,
 		metrics:  metrics,
 		clock:    clock,
@@ -56,7 +61,7 @@ func NewSanitizeOutputUseCase(
 }
 
 // Execute inspects synthesized output text, blocking hidden-context leaks and redacting EU PII.
-func (uc *SanitizeOutputUseCase) Execute(req SanitizeRequest) SanitizeResponse {
+func (uc *SanitizeOutputUseCase) Execute(ctx context.Context, req SanitizeRequest) SanitizeResponse {
 	started := time.Now()
 	now := uc.clock.Now().UTC()
 	sessionID := strings.TrimSpace(req.SessionID)
@@ -78,6 +83,17 @@ func (uc *SanitizeOutputUseCase) Execute(req SanitizeRequest) SanitizeResponse {
 	identity, idDeny := domain.ResolveEffectiveIdentity(uc.policy, userClaims, agentClaims, req.ClaimedRole, req.ClaimedAgentID)
 	if idDeny != nil {
 		return uc.recordDeny(started, now, sessionID, domain.EffectiveIdentity{}, idDeny.HTTPStatus, idDeny.OwaspCode, idDeny.Reason)
+	}
+
+	// Enforce per-caller RPM rate limit on /v1/sanitize to prevent regex CPU DoS
+	if uc.breakers != nil {
+		rpmDeny, err := uc.breakers.CheckRateLimitOnly(ctx, identity.UserSubject, uc.policy.CircuitBreakers.RateLimitRPM, now)
+		if err != nil {
+			return uc.recordDeny(started, now, sessionID, identity, 503, domain.OwaspLLM06, "Circuit breaker store unavailable; failing closed")
+		}
+		if rpmDeny != nil {
+			return uc.recordDeny(started, now, sessionID, identity, rpmDeny.HTTPStatus, rpmDeny.OwaspCode, rpmDeny.Reason)
+		}
 	}
 
 	res := domain.SanitizeText(uc.policy.OutputFilters, req.Text)
@@ -109,10 +125,11 @@ func (uc *SanitizeOutputUseCase) Execute(req SanitizeRequest) SanitizeResponse {
 	})
 	uc.metrics.ObserveDecision(decision, owasp, "output_sanitize", overheadMs, res.RedactedPIICount)
 
+	sanitized := res.SanitizedText
 	return SanitizeResponse{
 		StatusCode:       200,
 		Allowed:          true,
-		SanitizedText:    res.SanitizedText,
+		SanitizedText:    &sanitized,
 		RedactedPIICount: res.RedactedPIICount,
 		OverheadMs:       overheadMs,
 	}

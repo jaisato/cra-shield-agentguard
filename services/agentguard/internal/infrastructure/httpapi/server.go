@@ -14,37 +14,40 @@ import (
 
 	"github.com/jaisato/cra-shield-agentguard/services/agentguard/internal/application"
 	"github.com/jaisato/cra-shield-agentguard/services/agentguard/internal/domain"
-	"github.com/jaisato/cra-shield-agentguard/services/agentguard/internal/infrastructure/jwtauth"
 )
 
 const (
 	maxBodyBytes      = 1 << 20 // 1 MiB max inbound request payload
-	maxDevTokenTTLSec = 900     // 15 minutes cap for sandbox dev token issuer
+	maxDevTokenTTLSec = 900     // 15 minutes cap for development token issuer
 )
+
+var errBodyTooLarge = errors.New("request body exceeded limit")
 
 // Server exposes the AgentGuard HTTP PEP surface.
 type Server struct {
 	policy              *domain.Policy
 	proxyUC             *application.ProxyMcpRequestUseCase
 	sanitizeUC          *application.SanitizeOutputUseCase
+	verifier            domain.TokenVerifierPort
 	breakers            domain.CircuitBreakerStorePort
 	audit               domain.AuditLogPort
 	metrics             domain.MetricsPort
-	tokenIssuer         *jwtauth.HS256Verifier
+	tokenIssuer         domain.TokenIssuerPort
 	allowDevTokenIssuer bool
 	clock               domain.ClockPort
 	mux                 *http.ServeMux
 }
 
-// ServerDeps groups all wired dependencies for the HTTP adapter.
+// ServerDeps groups all wired Hexagonal dependencies for the HTTP adapter.
 type ServerDeps struct {
 	Policy              *domain.Policy
 	ProxyUC             *application.ProxyMcpRequestUseCase
 	SanitizeUC          *application.SanitizeOutputUseCase
+	Verifier            domain.TokenVerifierPort
 	Breakers            domain.CircuitBreakerStorePort
 	Audit               domain.AuditLogPort
 	Metrics             domain.MetricsPort
-	TokenIssuer         *jwtauth.HS256Verifier
+	TokenIssuer         domain.TokenIssuerPort
 	AllowDevTokenIssuer bool
 	Clock               domain.ClockPort
 }
@@ -55,6 +58,7 @@ func NewServer(deps ServerDeps) *Server {
 		policy:              deps.Policy,
 		proxyUC:             deps.ProxyUC,
 		sanitizeUC:          deps.SanitizeUC,
+		verifier:            deps.Verifier,
 		breakers:            deps.Breakers,
 		audit:               deps.Audit,
 		metrics:             deps.Metrics,
@@ -111,19 +115,22 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) handleMcpProxy(w http.ResponseWriter, r *http.Request) {
 	body, err := readBoundedBody(w, r, maxBodyBytes)
 	if err != nil {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-			"allowed":    false,
-			"owasp_code": domain.OwaspLLM06,
-			"reason":     "Request payload exceeds 1 MiB safety limit",
-		})
+		writeBodyReadError(w, err)
 		return
 	}
 
 	estTokens := 0
 	if rawEst := strings.TrimSpace(r.Header.Get("X-Tokens-Estimate")); rawEst != "" {
-		if parsed, err := strconv.Atoi(rawEst); err == nil && parsed > 0 {
-			estTokens = parsed
+		parsed, err := strconv.Atoi(rawEst)
+		if err != nil || parsed < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"allowed":    false,
+				"owasp_code": domain.OwaspLLM06,
+				"reason":     "Invalid X-Tokens-Estimate header (must be non-negative integer)",
+			})
+			return
 		}
+		estTokens = parsed
 	}
 
 	res := s.proxyUC.Execute(r.Context(), application.ProxyRequest{
@@ -153,18 +160,12 @@ type sanitizePayload struct {
 func (s *Server) handleSanitize(w http.ResponseWriter, r *http.Request) {
 	body, err := readBoundedBody(w, r, maxBodyBytes)
 	if err != nil {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-			"allowed":    false,
-			"owasp_code": domain.OwaspLLM06,
-			"reason":     "Sanitize payload exceeds 1 MiB safety limit",
-		})
+		writeBodyReadError(w, err)
 		return
 	}
 
 	var payload sanitizePayload
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&payload); err != nil {
+	if err := decodeStrictJSON(body, &payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"allowed":    false,
 			"owasp_code": domain.OwaspLLM03,
@@ -178,7 +179,7 @@ func (s *Server) handleSanitize(w http.ResponseWriter, r *http.Request) {
 		sessionID = sanitizeHeaderID(r.Header.Get("X-Session-Id"))
 	}
 
-	res := s.sanitizeUC.Execute(application.SanitizeRequest{
+	res := s.sanitizeUC.Execute(r.Context(), application.SanitizeRequest{
 		SessionID:      sessionID,
 		UserToken:      extractBearer(r.Header.Get("Authorization")),
 		AgentToken:     strings.TrimSpace(r.Header.Get("X-Agent-Identity")),
@@ -191,7 +192,53 @@ func (s *Server) handleSanitize(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, res.StatusCode, res)
 }
 
+// handleAuditEvents requires verified dual identity with 'audit:export' scope (OWASP ASI03/LLM02).
 func (s *Server) handleAuditEvents(w http.ResponseWriter, r *http.Request) {
+	userTok := extractBearer(r.Header.Get("Authorization"))
+	agentTok := strings.TrimSpace(r.Header.Get("X-Agent-Identity"))
+	if userTok == "" || agentTok == "" || s.verifier == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"allowed":    false,
+			"owasp_code": domain.OwaspASI03,
+			"reason":     "Dual identity tokens with 'audit:export' scope required for /v1/audit/events",
+		})
+		return
+	}
+	now := s.clock.Now().UTC()
+	uClaims, err := s.verifier.VerifyUserToken(userTok, now)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"allowed":    false,
+			"owasp_code": domain.OwaspASI03,
+			"reason":     "Invalid human identity token",
+		})
+		return
+	}
+	aClaims, err := s.verifier.VerifyAgentToken(agentTok, now)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"allowed":    false,
+			"owasp_code": domain.OwaspASI03,
+			"reason":     "Invalid agent NHI token",
+		})
+		return
+	}
+	identity, deny := domain.ResolveEffectiveIdentity(
+		s.policy, uClaims, aClaims, r.Header.Get("X-User-Role"), r.Header.Get("X-Agent-Id"),
+	)
+	if deny != nil {
+		writeJSON(w, deny.HTTPStatus, deny)
+		return
+	}
+	if _, hasAuditScope := identity.EffectiveScopes["audit:export"]; !hasAuditScope {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"allowed":    false,
+			"owasp_code": domain.OwaspASI03,
+			"reason":     "Caller lacks 'audit:export' scope for /v1/audit/events",
+		})
+		return
+	}
+
 	limit := 50
 	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
 		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 && parsed <= 200 {
@@ -223,14 +270,12 @@ func (s *Server) handleIssueDevTokens(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := readBoundedBody(w, r, 64<<10)
 	if err != nil {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "payload too large"})
+		writeBodyReadError(w, err)
 		return
 	}
 
 	var req issueTokenPayload
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeStrictJSON(body, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid token issue payload"})
 		return
 	}
@@ -244,12 +289,12 @@ func (s *Server) handleIssueDevTokens(w http.ResponseWriter, r *http.Request) {
 
 	roleScopes, ok := s.policy.Identities.UserRoles[role]
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("unknown role %q", role)})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown role"})
 		return
 	}
 	agentGrant, ok := s.policy.Identities.AgentGrants[agentID]
 	if !ok {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("unknown agent_id %q", agentID)})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown agent_id"})
 		return
 	}
 
@@ -281,6 +326,17 @@ func (s *Server) handleIssueDevTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.audit.Record(domain.AuditEvent{
+		Timestamp:   now.Format(time.RFC3339),
+		SessionID:   "dev-token-issuer",
+		Method:      "tokens/issue",
+		UserSubject: subject,
+		UserRole:    role,
+		AgentID:     agentID,
+		Decision:    domain.DecisionAllow,
+		Reason:      "Issued short-lived development dual identity tokens",
+	})
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_token":  userTok,
 		"agent_token": agentTok,
@@ -288,6 +344,18 @@ func (s *Server) handleIssueDevTokens(w http.ResponseWriter, r *http.Request) {
 		"agent_id":    agentID,
 		"expires_at":  exp.Format(time.RFC3339),
 	})
+}
+
+func decodeStrictJSON(body []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("trailing JSON data")
+	}
+	return nil
 }
 
 func extractBearer(header string) string {
@@ -317,11 +385,27 @@ func readBoundedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byt
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			return nil, err
+			return nil, errBodyTooLarge
 		}
 		return nil, err
 	}
 	return data, nil
+}
+
+func writeBodyReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errBodyTooLarge) {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+			"allowed":    false,
+			"owasp_code": domain.OwaspLLM06,
+			"reason":     "Request payload exceeds safety size limit",
+		})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]any{
+		"allowed":    false,
+		"owasp_code": domain.OwaspLLM03,
+		"reason":     "Failed reading HTTP request body",
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

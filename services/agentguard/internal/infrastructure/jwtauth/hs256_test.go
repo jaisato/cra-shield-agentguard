@@ -12,20 +12,24 @@ import (
 	"github.com/jaisato/cra-shield-agentguard/services/agentguard/internal/infrastructure/jwtauth"
 )
 
-func signRaw(t *testing.T, secret, payloadJSON string) string {
+const (
+	testUserSecret  = "unit-test-user-jwt-secret-minimum-32-chars"
+	testAgentSecret = "unit-test-agent-nhi-secret-minimum-32-chars"
+)
+
+func signRawHeaderAndPayload(t *testing.T, secret, headerJSON, payloadJSON string) string {
 	t.Helper()
 	enc := base64.RawURLEncoding
-	h := enc.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	h := enc.EncodeToString([]byte(headerJSON))
 	p := enc.EncodeToString([]byte(payloadJSON))
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(h + "." + p))
 	return h + "." + p + "." + enc.EncodeToString(mac.Sum(nil))
 }
 
-const (
-	testUserSecret  = "unit-test-user-jwt-secret-minimum-32-chars"
-	testAgentSecret = "unit-test-agent-nhi-secret-minimum-32-chars"
-)
+func signRaw(t *testing.T, secret, payloadJSON string) string {
+	return signRawHeaderAndPayload(t, secret, `{"alg":"HS256","typ":"JWT"}`, payloadJSON)
+}
 
 func TestHS256VerifierConstructionAndTokenLifecycle(t *testing.T) {
 	if _, err := jwtauth.NewHS256Verifier("short", testAgentSecret); err == nil {
@@ -45,12 +49,17 @@ func TestHS256VerifierConstructionAndTokenLifecycle(t *testing.T) {
 
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 
-	// Missing subject/role/agent_id rejected on issue
 	if _, err := v.IssueUserToken(domain.UserClaims{}, now); err == nil {
 		t.Fatal("expected missing subject/role error")
 	}
+	if _, err := v.IssueUserToken(domain.UserClaims{Subject: "a", Role: "analyst", ExpiresAt: now.Add(-time.Second)}, now); err == nil {
+		t.Fatal("expected past expiration error")
+	}
 	if _, err := v.IssueAgentToken(domain.AgentClaims{}, now); err == nil {
 		t.Fatal("expected missing agent_id error")
+	}
+	if _, err := v.IssueAgentToken(domain.AgentClaims{AgentID: "a", ExpiresAt: now}, now); err == nil {
+		t.Fatal("expected non-future agent expiration error")
 	}
 
 	uTok, err := v.IssueUserToken(domain.UserClaims{
@@ -72,7 +81,6 @@ func TestHS256VerifierConstructionAndTokenLifecycle(t *testing.T) {
 		t.Fatalf("issue agent: %v", err)
 	}
 
-	// Happy verification
 	uClaims, err := v.VerifyUserToken(uTok, now.Add(time.Minute))
 	if err != nil || uClaims.Role != "analyst" || uClaims.Subject != "elena@acme.eu" {
 		t.Fatalf("verify user failed: %+v / %v", uClaims, err)
@@ -82,7 +90,7 @@ func TestHS256VerifierConstructionAndTokenLifecycle(t *testing.T) {
 		t.Fatalf("verify agent failed: %+v / %v", aClaims, err)
 	}
 
-	// Cross-domain replay blocked (user token cannot verify as agent NHI token and vice versa)
+	// Cross-domain replay blocked
 	if _, err := v.VerifyAgentToken(uTok, now); err == nil {
 		t.Fatal("user token must not verify as agent token")
 	}
@@ -98,39 +106,49 @@ func TestHS256VerifierConstructionAndTokenLifecycle(t *testing.T) {
 		t.Fatal("expected expired agent token error")
 	}
 
-	// Alg:none attack & malformed segments rejected
+	// Alg:none, crit header extension, and malformed segments rejected
 	algNoneHdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
 	parts := strings.Split(uTok, ".")
+	critTok := signRawHeaderAndPayload(t, testUserSecret, `{"alg":"HS256","typ":"JWT","crit":["exp"]}`, `{"iss":"cra-shield-auth","token_use":"user","sub":"x","role":"analyst","iat":1700000000,"exp":4102444800}`)
 	for _, bad := range []string{
 		"not-a-jwt",
 		"!!!." + parts[1] + "." + parts[2],
 		algNoneHdr + "." + parts[1] + "." + parts[2],
 		parts[0] + "." + parts[1] + ".!!!",
 		parts[0] + "." + parts[1] + ".AAAA",
+		critTok,
 	} {
 		if _, err := v.VerifyUserToken(bad, now); err == nil {
-			t.Errorf("expected error for malformed token %q", bad)
+			t.Errorf("expected error for malformed/crit token %q", bad)
 		}
 	}
 
-	// Validly signed tokens with corrupted/invalid claim semantics
-	vSameUser, _ := jwtauth.NewHS256Verifier(testUserSecret, testAgentSecret)
-	// Wrong token_use/issuer or missing sub/agent_id via manual HMAC-signed payloads
-	uMissingSub := signRaw(t, testUserSecret, `{"iss":"cra-shield-auth","token_use":"user","sub":"","role":"analyst","exp":4102444800}`)
-	uBadIss := signRaw(t, testUserSecret, `{"iss":"evil","token_use":"user","sub":"x","role":"analyst","exp":4102444800}`)
-	uBadJSON := signRaw(t, testUserSecret, `{not-json`)
-	for _, tok := range []string{uMissingSub, uBadIss, uBadJSON} {
-		if _, err := vSameUser.VerifyUserToken(tok, now); err == nil {
-			t.Errorf("expected user claim error for %s", tok)
+	// Validly signed tokens with invalid temporal/identity claims (missing iat, future iat, future nbf, exp<=iat)
+	nowU := now.Unix()
+	userInvalidPayloads := []string{
+		`{"iss":"cra-shield-auth","token_use":"user","sub":"","role":"analyst","iat":1700000000,"exp":4102444800}`,
+		`{"iss":"evil","token_use":"user","sub":"x","role":"analyst","iat":1700000000,"exp":4102444800}`,
+		`{not-json`,
+		`{"iss":"cra-shield-auth","token_use":"user","sub":"x","role":"analyst","exp":4102444800}`,
+		`{"iss":"cra-shield-auth","token_use":"user","sub":"x","role":"analyst","iat":4102444800,"exp":4102445800}`,
+		`{"iss":"cra-shield-auth","token_use":"user","sub":"x","role":"analyst","iat":1700000000,"nbf":4102444800,"exp":4102445800}`,
+		`{"iss":"cra-shield-auth","token_use":"user","sub":"x","role":"analyst","iat":1700000000,"exp":1700000000}`,
+	}
+	for _, p := range userInvalidPayloads {
+		if _, err := v.VerifyUserToken(signRaw(t, testUserSecret, p), time.Unix(nowU, 0)); err == nil {
+			t.Errorf("expected user claim error for %s", p)
 		}
 	}
 
-	aMissingID := signRaw(t, testAgentSecret, `{"iss":"cra-shield-nhi","token_use":"agent","agent_id":"","exp":4102444800}`)
-	aBadIss := signRaw(t, testAgentSecret, `{"iss":"evil","token_use":"agent","agent_id":"x","exp":4102444800}`)
-	aBadJSON := signRaw(t, testAgentSecret, `{not-json`)
-	for _, tok := range []string{aMissingID, aBadIss, aBadJSON} {
-		if _, err := vSameUser.VerifyAgentToken(tok, now); err == nil {
-			t.Errorf("expected agent claim error for %s", tok)
+	agentInvalidPayloads := []string{
+		`{"iss":"cra-shield-nhi","token_use":"agent","agent_id":"","iat":1700000000,"exp":4102444800}`,
+		`{"iss":"evil","token_use":"agent","agent_id":"x","iat":1700000000,"exp":4102444800}`,
+		`{not-json`,
+		`{"iss":"cra-shield-nhi","token_use":"agent","agent_id":"x","iat":1700000000,"nbf":4102444800,"exp":4102445800}`,
+	}
+	for _, p := range agentInvalidPayloads {
+		if _, err := v.VerifyAgentToken(signRaw(t, testAgentSecret, p), time.Unix(nowU, 0)); err == nil {
+			t.Errorf("expected agent claim error for %s", p)
 		}
 	}
 }

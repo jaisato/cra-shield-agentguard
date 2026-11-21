@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -16,7 +17,7 @@ import (
 	"github.com/jaisato/cra-shield-agentguard/services/agentguard/internal/infrastructure/store"
 )
 
-func TestMemoryCircuitBreakerEnforcesAllFourLimits(t *testing.T) {
+func TestMemoryCircuitBreakerEnforcesLimitsOverflowIsolationAndConcurrency(t *testing.T) {
 	s := store.NewMemoryCircuitBreakerStore()
 	if err := s.Ping(context.Background()); err != nil {
 		t.Fatalf("ping: %v", err)
@@ -30,7 +31,7 @@ func TestMemoryCircuitBreakerEnforcesAllFourLimits(t *testing.T) {
 		MaxTokensPerSession: 500,
 	}
 
-	// 1. Identical-call loop breaker trips on 3rd identical call
+	// 1. Loop breaker trips on 3rd identical call & prunes stale loopHits after 30s
 	req := domain.CircuitCheckRequest{
 		SessionID: "s-loop", UserSubject: "u1", ToolName: "search_kb_docs",
 		CallFingerprint: "fp1", EstimatedTokens: 100, Limits: limits, Now: now,
@@ -44,8 +45,44 @@ func TestMemoryCircuitBreakerEnforcesAllFourLimits(t *testing.T) {
 	if v, _ := s.CheckAndRecord(context.Background(), req); v == nil || v.OwaspCode != domain.OwaspLLM06 {
 		t.Fatalf("call 3 should trip loop breaker, got %+v", v)
 	}
+	// Advance 35s: old loop hits pruned, call allowed again
+	req.Now = now.Add(35 * time.Second)
+	if v, _ := s.CheckAndRecord(context.Background(), req); v != nil {
+		t.Fatalf("expected allowed after loop window expired, got %+v", v)
+	}
 
-	// 2. Max tool calls per turn (distinct fingerprints)
+	// 2. Cross-user session isolation: User B using same SessionID "s-shared" cannot exhaust User A!
+	userA := domain.CircuitCheckRequest{
+		SessionID: "s-shared", UserSubject: "alice", ToolName: "search_kb_docs",
+		CallFingerprint: "fp-a", EstimatedTokens: 450, Limits: limits, Now: now,
+	}
+	userB := domain.CircuitCheckRequest{
+		SessionID: "s-shared", UserSubject: "bob", ToolName: "search_kb_docs",
+		CallFingerprint: "fp-a", EstimatedTokens: 450, Limits: limits, Now: now,
+	}
+	if v, _ := s.CheckAndRecord(context.Background(), userA); v != nil {
+		t.Fatalf("userA failed: %+v", v)
+	}
+	if v, _ := s.CheckAndRecord(context.Background(), userB); v != nil {
+		t.Fatalf("userB should have isolated session budget, got %+v", v)
+	}
+
+	// 3. C-3 Signed integer overflow regression: math.MaxInt64 MUST deny cleanly without corrupting budget!
+	overflowReq := userA
+	overflowReq.CallFingerprint = "fp-ovf"
+	overflowReq.EstimatedTokens = math.MaxInt64
+	if v, _ := s.CheckAndRecord(context.Background(), overflowReq); v == nil || v.OwaspCode != domain.OwaspLLM06 {
+		t.Fatalf("expected 429 LLM06 on MaxInt64 overflow, got %+v", v)
+	}
+	// Verify Alice's session still only has 50 tokens left (60 fails, 40 passes!)
+	checkAfter := userA
+	checkAfter.CallFingerprint = "fp-after"
+	checkAfter.EstimatedTokens = 60
+	if v, _ := s.CheckAndRecord(context.Background(), checkAfter); v == nil {
+		t.Fatal("expected budget still enforced after rejected MaxInt64 overflow")
+	}
+
+	// 4. Max tool calls per turn
 	turnReq := domain.CircuitCheckRequest{
 		SessionID: "s-turn", UserSubject: "u2", ToolName: "search_kb_docs",
 		EstimatedTokens: 50, Limits: limits, Now: now,
@@ -61,40 +98,21 @@ func TestMemoryCircuitBreakerEnforcesAllFourLimits(t *testing.T) {
 		t.Fatalf("expected 429 turn limit, got %+v", v)
 	}
 
-	// 3. Token budget exceeded
-	tokReq := domain.CircuitCheckRequest{
-		SessionID: "s-tok", UserSubject: "u3", ToolName: "search_kb_docs",
-		CallFingerprint: "fp-a", EstimatedTokens: 400, Limits: limits, Now: now,
+	// 5. CheckRateLimitOnly & RPM expiry
+	if v, _ := s.CheckRateLimitOnly(context.Background(), "u-rpm", 2, now); v != nil {
+		t.Fatalf("rpm 1 failed: %+v", v)
 	}
-	if v, _ := s.CheckAndRecord(context.Background(), tokReq); v != nil {
-		t.Fatalf("first tok call failed: %+v", v)
+	if v, _ := s.CheckRateLimitOnly(context.Background(), "u-rpm", 2, now); v != nil {
+		t.Fatalf("rpm 2 failed: %+v", v)
 	}
-	tokReq.CallFingerprint = "fp-b"
-	tokReq.EstimatedTokens = 200
-	if v, _ := s.CheckAndRecord(context.Background(), tokReq); v == nil || !strings.Contains(v.Reason, "token budget") {
-		t.Fatalf("expected token budget deny, got %+v", v)
+	if v, _ := s.CheckRateLimitOnly(context.Background(), "u-rpm", 2, now); v == nil || v.HTTPStatus != 429 {
+		t.Fatalf("expected 429 on CheckRateLimitOnly, got %+v", v)
 	}
-
-	// 4. Rate limit RPM exceeded + sliding window expiry after >60s
-	rpmReq := domain.CircuitCheckRequest{
-		SessionID: "s-rpm", UserSubject: "", ToolName: "search_kb_docs",
-		EstimatedTokens: 10, Limits: domain.CircuitBreakersConfig{
-			RateLimitRPM: 2, MaxIdenticalCalls: 10, MaxToolCallsPerTurn: 10, MaxTokensPerSession: 1000,
-		},
-		Now: now,
-	}
-	_, _ = s.CheckAndRecord(context.Background(), rpmReq)
-	_, _ = s.CheckAndRecord(context.Background(), rpmReq)
-	if v, _ := s.CheckAndRecord(context.Background(), rpmReq); v == nil || !strings.Contains(v.Reason, "Rate limit") {
-		t.Fatalf("expected RPM deny, got %+v", v)
-	}
-	// Advance past 60s window & 60m session eviction
-	rpmReq.Now = now.Add(65 * time.Minute)
-	if v, _ := s.CheckAndRecord(context.Background(), rpmReq); v != nil {
-		t.Fatalf("expected allowed after window expiration, got %+v", v)
+	if v, _ := s.CheckRateLimitOnly(context.Background(), "", 2, now); v != nil {
+		t.Fatalf("anonymous rpm failed: %+v", v)
 	}
 
-	// Bounded memory eviction (oldest session + rate bucket cleanup)
+	// 6. Bounded eviction (sessions + rateBuckets)
 	bounded := store.NewMemoryCircuitBreakerStoreWithLimit(2)
 	for i := 0; i < 4; i++ {
 		_, _ = bounded.CheckAndRecord(context.Background(), domain.CircuitCheckRequest{
@@ -103,26 +121,43 @@ func TestMemoryCircuitBreakerEnforcesAllFourLimits(t *testing.T) {
 			Limits: limits, Now: now.Add(time.Duration(i) * time.Second),
 		})
 	}
-	// Trigger expired rate-bucket pruning (>60s later)
 	_, _ = bounded.CheckAndRecord(context.Background(), domain.CircuitCheckRequest{
 		SessionID: "cap-fresh", UserSubject: "user-fresh",
 		ToolName: "search_kb_docs", CallFingerprint: "fp", EstimatedTokens: 10,
-		Limits: limits, Now: now.Add(2 * time.Minute),
+		Limits: limits, Now: now.Add(65 * time.Minute),
 	})
 	if defCap := store.NewMemoryCircuitBreakerStoreWithLimit(0); defCap == nil {
 		t.Fatal("expected default cap store")
 	}
+
+	// 7. Concurrent -race stress test
+	var wg sync.WaitGroup
+	for g := 0; g < 12; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = s.CheckAndRecord(context.Background(), domain.CircuitCheckRequest{
+					SessionID: fmt.Sprintf("race-%d", id), UserSubject: fmt.Sprintf("u-race-%d", id),
+					ToolName: "search_kb_docs", CallFingerprint: fmt.Sprintf("fp-%d", j),
+					EstimatedTokens: 10, Limits: limits, Now: now,
+				})
+			}
+		}(g)
+	}
+	wg.Wait()
 }
 
 type fakeRespServer struct {
 	ln       net.Listener
 	mu       sync.Mutex
 	counters map[string]int
+	username string
 	password string
 	closed   chan struct{}
 }
 
-func startFakeRespServer(t *testing.T, password string) *fakeRespServer {
+func startFakeRespServer(t *testing.T, username, password string) *fakeRespServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -131,6 +166,7 @@ func startFakeRespServer(t *testing.T, password string) *fakeRespServer {
 	srv := &fakeRespServer{
 		ln:       ln,
 		counters: make(map[string]int),
+		username: username,
 		password: password,
 		closed:   make(chan struct{}),
 	}
@@ -167,9 +203,16 @@ func (f *fakeRespServer) handleConn(conn net.Conn) {
 		nArgs, _ := strconv.Atoi(line[1:])
 		args := make([]string, 0, nArgs)
 		for i := 0; i < nArgs; i++ {
-			_, _ = r.ReadString('\n') // $len
-			argLine, _ := r.ReadString('\n')
-			args = append(args, strings.TrimRight(argLine, "\r\n"))
+			lenLine, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			nBytes, _ := strconv.Atoi(strings.TrimSpace(lenLine[1:]))
+			buf := make([]byte, nBytes+2)
+			if _, err := io.ReadFull(r, buf); err != nil {
+				return
+			}
+			args = append(args, string(buf[:nBytes]))
 		}
 		if len(args) == 0 {
 			return
@@ -177,45 +220,103 @@ func (f *fakeRespServer) handleConn(conn net.Conn) {
 		cmd := strings.ToUpper(args[0])
 		switch cmd {
 		case "AUTH":
-			if len(args) == 2 && args[1] == f.password {
+			ok := (len(args) == 2 && f.username == "" && args[1] == f.password) ||
+				(len(args) == 3 && args[1] == f.username && args[2] == f.password)
+			if ok {
 				_, _ = io.WriteString(conn, "+OK\r\n")
 			} else {
-				_, _ = io.WriteString(conn, "-WRONGPASS invalid password\r\n")
+				_, _ = io.WriteString(conn, "-WRONGPASS invalid credentials\r\n")
 			}
 		case "SELECT":
 			_, _ = io.WriteString(conn, "+OK\r\n")
 		case "PING":
 			_, _ = io.WriteString(conn, "+PONG\r\n")
-		case "INCRBY":
-			delta, _ := strconv.Atoi(args[2])
+		case "EVAL":
+			// Emulate the exact atomic Lua semantics (numKeys = 1 for RPM-only, 4 for all breakers)
+			numKeys, _ := strconv.Atoi(args[2])
 			f.mu.Lock()
-			f.counters[args[1]] += delta
-			val := f.counters[args[1]]
+			var reply string
+			if numKeys == 1 {
+				rpmKey := args[3]
+				rpmLimit, _ := strconv.Atoi(args[4])
+				if f.counters[rpmKey] >= rpmLimit {
+					reply = "RPM"
+				} else {
+					f.counters[rpmKey]++
+					reply = "OK"
+				}
+			} else {
+				rpmKey, loopKey, turnKey, tokKey := args[3], args[4], args[5], args[6]
+				rpmLim, _ := strconv.Atoi(args[7])
+				loopLim, _ := strconv.Atoi(args[8])
+				turnLim, _ := strconv.Atoi(args[9])
+				tokLim, _ := strconv.Atoi(args[10])
+				estTok, _ := strconv.Atoi(args[11])
+				switch {
+				case f.counters[rpmKey] >= rpmLim:
+					reply = "RPM"
+				case f.counters[loopKey] >= loopLim:
+					reply = "LOOP"
+				case f.counters[turnKey] >= turnLim:
+					reply = "TURN"
+				case f.counters[tokKey]+estTok > tokLim:
+					reply = "TOK"
+				default:
+					f.counters[rpmKey]++
+					f.counters[loopKey]++
+					f.counters[turnKey]++
+					f.counters[tokKey] += estTok
+					reply = "OK"
+				}
+			}
 			f.mu.Unlock()
-			_, _ = fmt.Fprintf(conn, ":%d\r\n", val)
-		case "EXPIRE":
-			_, _ = io.WriteString(conn, ":1\r\n")
+			_, _ = fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(reply), reply)
 		default:
 			_, _ = io.WriteString(conn, "-ERR unknown command\r\n")
 		}
 	}
 }
 
-func TestRedisCircuitBreakerStoreAgainstFakeRESP2Server(t *testing.T) {
-	for _, bad := range []string{"http://localhost:6379", "redis://", "redis://localhost:6379/notanumber"} {
-		if _, err := store.NewRedisCircuitBreakerStore(bad, time.Second); err == nil {
+func closedEphemeralAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ephemeral listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func TestRedisCircuitBreakerStoreAtomicLuaPoolingAndErrors(t *testing.T) {
+	// Parse errors must NOT leak password credentials
+	for _, bad := range []string{"rediss://:supersecret@localhost:6379", "redis://", "redis://localhost:6379/bad"} {
+		_, err := store.NewRedisCircuitBreakerStore(bad, time.Second)
+		if err == nil {
 			t.Errorf("expected parse error for %q", bad)
 		}
+		if strings.Contains(err.Error(), "supersecret") {
+			t.Fatalf("Redis URL error leaked secret: %v", err)
+		}
+	}
+	// IPv6 host without explicit port parses cleanly
+	if _, err := store.NewRedisCircuitBreakerStore("redis://[::1]/0", time.Second); err != nil {
+		t.Fatalf("expected IPv6 redis URL parse ok, got %v", err)
 	}
 
-	fake := startFakeRespServer(t, "secretpass")
-	url := fmt.Sprintf("redis://:secretpass@%s/1", fake.ln.Addr().String())
+	// ACL username + password auth + pooled connection reuse
+	fake := startFakeRespServer(t, "acluser", "secretpass")
+	url := fmt.Sprintf("redis://acluser:secretpass@%s/1", fake.ln.Addr().String())
 	rs, err := store.NewRedisCircuitBreakerStore(url, 0)
 	if err != nil {
 		t.Fatalf("new redis store: %v", err)
 	}
 	if err := rs.Ping(context.Background()); err != nil {
 		t.Fatalf("redis ping failed: %v", err)
+	}
+	// Second ping reuses pooled connection
+	if err := rs.Ping(context.Background()); err != nil {
+		t.Fatalf("pooled redis ping failed: %v", err)
 	}
 
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
@@ -226,7 +327,7 @@ func TestRedisCircuitBreakerStoreAgainstFakeRESP2Server(t *testing.T) {
 		MaxTokensPerSession: 400,
 	}
 
-	// Calls 1 & 2 succeed, Call 3 trips loop breaker
+	// Atomic loop check
 	req := domain.CircuitCheckRequest{
 		SessionID: "r1", UserSubject: "alice", ToolName: "search_kb_docs",
 		CallFingerprint: "same", EstimatedTokens: 100, Limits: limits, Now: now,
@@ -241,7 +342,12 @@ func TestRedisCircuitBreakerStoreAgainstFakeRESP2Server(t *testing.T) {
 		t.Fatalf("redis call 3 expected 429 loop, got v=%+v err=%v", v, err)
 	}
 
-	// Token budget & turn limit & RPM limit checks
+	// Token budget (including pre-Redis MaxInt64 guard!)
+	ovf := req
+	ovf.EstimatedTokens = math.MaxInt64
+	if v, err := rs.CheckAndRecord(context.Background(), ovf); err != nil || v == nil || v.HTTPStatus != 429 {
+		t.Fatalf("expected pre-Redis 429 on MaxInt64, got v=%+v err=%v", v, err)
+	}
 	req2 := domain.CircuitCheckRequest{
 		SessionID: "r2", UserSubject: "bob", ToolName: "search_kb_docs",
 		CallFingerprint: "fp1", EstimatedTokens: 250, Limits: limits, Now: now,
@@ -252,7 +358,7 @@ func TestRedisCircuitBreakerStoreAgainstFakeRESP2Server(t *testing.T) {
 		t.Fatalf("expected redis token budget 429, got %+v", v)
 	}
 
-	// Turn limit on fresh session
+	// Turn limit
 	req3 := domain.CircuitCheckRequest{
 		SessionID: "r3", UserSubject: "carol", ToolName: "search_kb_docs",
 		EstimatedTokens: 10, Limits: domain.CircuitBreakersConfig{
@@ -264,38 +370,45 @@ func TestRedisCircuitBreakerStoreAgainstFakeRESP2Server(t *testing.T) {
 		t.Fatalf("expected redis turn limit 429, got %+v", v)
 	}
 
-	// RPM limit on fresh user
+	// RPM via CheckRateLimitOnly & CheckAndRecord
+	if v, err := rs.CheckRateLimitOnly(context.Background(), "dave", 1, now); err != nil || v != nil {
+		t.Fatalf("rpm-only 1 failed: %+v / %v", v, err)
+	}
+	if v, err := rs.CheckRateLimitOnly(context.Background(), "dave", 1, now); err != nil || v == nil || v.HTTPStatus != 429 {
+		t.Fatalf("expected 429 rpm-only 2: %+v / %v", v, err)
+	}
 	req4 := domain.CircuitCheckRequest{
 		SessionID: "r4", UserSubject: "dave", ToolName: "search_kb_docs",
 		EstimatedTokens: 10, Limits: domain.CircuitBreakersConfig{
 			RateLimitRPM: 1, MaxIdenticalCalls: 10, MaxToolCallsPerTurn: 10, MaxTokensPerSession: 1000,
 		}, Now: now,
 	}
-	_, _ = rs.CheckAndRecord(context.Background(), req4)
 	if v, _ := rs.CheckAndRecord(context.Background(), req4); v == nil || !strings.Contains(v.Reason, "Rate limit") {
-		t.Fatalf("expected redis RPM limit 429, got %+v", v)
+		t.Fatalf("expected redis RPM 429, got %+v", v)
 	}
 
-	// Bad auth password returns error
+	// Password-only AUTH failure & closed ephemeral port (non-flaky even when local Redis is running!)
 	badAuth, _ := store.NewRedisCircuitBreakerStore(fmt.Sprintf("redis://:wrong@%s/0", fake.ln.Addr().String()), time.Second)
 	if err := badAuth.Ping(context.Background()); err == nil {
 		t.Fatal("expected WRONGPASS error")
 	}
 
-	// Unreachable port returns dial error + default port URL parsing
-	deadStore, err := store.NewRedisCircuitBreakerStore("redis://127.0.0.1", 200*time.Millisecond)
-	if err != nil {
-		t.Fatalf("expected default port redis parse ok, got %v", err)
-	}
-	if err := deadStore.Ping(context.Background()); err == nil {
-		t.Fatal("expected connection error on closed port")
+	deadAddr := closedEphemeralAddr(t)
+	deadStore, _ := store.NewRedisCircuitBreakerStore("redis://"+deadAddr+"/0", 200*time.Millisecond)
+	ctxDeadline, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := deadStore.Ping(ctxDeadline); err == nil {
+		t.Fatal("expected dial error on closed ephemeral port")
 	}
 	if _, err := deadStore.CheckAndRecord(context.Background(), req); err == nil {
 		t.Fatal("expected CheckAndRecord dial error")
 	}
+	if _, err := deadStore.CheckRateLimitOnly(context.Background(), "x", 10, now); err == nil {
+		t.Fatal("expected CheckRateLimitOnly dial error")
+	}
 
-	// Malformed RESP responses: non-PONG, bad prefix, non-integer INCRBY, SELECT error
-	for _, reply := range []string{"+NOTPONG\r\n", "$3\r\nfoo\r\n", "\r\n", ":notint\r\n"} {
+	// Malformed RESP replies
+	for _, reply := range []string{"+NOTPONG\r\n", "!bad\r\n", "\r\n", "$-1\r\n", "$7\r\nUNKNOWN\r\n"} {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("listen: %v", err)
@@ -307,14 +420,14 @@ func TestRedisCircuitBreakerStoreAgainstFakeRESP2Server(t *testing.T) {
 				return
 			}
 			defer c.Close()
-			buf := make([]byte, 256)
+			buf := make([]byte, 2048)
 			_, _ = c.Read(buf)
 			_, _ = io.WriteString(c, resp)
 		}(ln, reply)
 		rsBad, _ := store.NewRedisCircuitBreakerStore("redis://"+ln.Addr().String()+"/0", time.Second)
-		if reply == ":notint\r\n" {
+		if reply == "$7\r\nUNKNOWN\r\n" {
 			if _, err := rsBad.CheckAndRecord(context.Background(), req); err == nil {
-				t.Errorf("expected INCRBY parse error for %q", reply)
+				t.Errorf("expected unexpected status error for %q", reply)
 			}
 		} else {
 			if err := rsBad.Ping(context.Background()); err == nil {

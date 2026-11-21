@@ -18,6 +18,8 @@ import (
 	"github.com/jaisato/cra-shield-agentguard/services/agentguard/internal/infrastructure/upstream"
 )
 
+var weakProdSecretMarkers = []string{"dev-only", "replace-with", "change-me", "placeholder"}
+
 // SystemClock implements domain.ClockPort returning time.Now().UTC().
 type SystemClock struct{}
 
@@ -76,11 +78,25 @@ func ConfigFromEnv() RuntimeConfig {
 	}
 }
 
+func containsWeakSecretMarker(secret string) bool {
+	lower := strings.ToLower(secret)
+	for _, marker := range weakProdSecretMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildHTTPServer wires all Hexagonal adapters and returns a hardened *http.Server.
 func BuildHTTPServer(cfg RuntimeConfig) (*http.Server, *Server, error) {
-	if cfg.AppEnv == "production" &&
-		(strings.Contains(cfg.UserJWTSecret, "dev-only") || strings.Contains(cfg.AgentNHISecret, "dev-only")) {
-		return nil, nil, errors.New("refusing to start in production with dev-only signing secrets")
+	if strings.EqualFold(cfg.AppEnv, "production") {
+		if cfg.AllowDevTokenIssuer {
+			return nil, nil, errors.New("refusing to start in production with AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER=true")
+		}
+		if containsWeakSecretMarker(cfg.UserJWTSecret) || containsWeakSecretMarker(cfg.AgentNHISecret) {
+			return nil, nil, errors.New("refusing to start in production with weak/placeholder signing secrets")
+		}
 	}
 
 	pol, err := policy.LoadFromFile(cfg.PolicyPath, policy.EnvOverrides{
@@ -118,12 +134,13 @@ func BuildHTTPServer(cfg RuntimeConfig) (*http.Server, *Server, error) {
 	clock := SystemClock{}
 
 	proxyUC := application.NewProxyMcpRequestUseCase(pol, verifier, breakerStore, mcpClient, auditLog, metrics, clock)
-	sanitizeUC := application.NewSanitizeOutputUseCase(pol, verifier, auditLog, metrics, clock)
+	sanitizeUC := application.NewSanitizeOutputUseCase(pol, verifier, breakerStore, auditLog, metrics, clock)
 
 	api := NewServer(ServerDeps{
 		Policy:              pol,
 		ProxyUC:             proxyUC,
 		SanitizeUC:          sanitizeUC,
+		Verifier:            verifier,
 		Breakers:            breakerStore,
 		Audit:               auditLog,
 		Metrics:             metrics,
