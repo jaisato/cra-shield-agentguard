@@ -76,3 +76,17 @@ jobs:
       dockerfile_path: services/agentguard/Dockerfile
       release_version: ${{ github.event_name == 'push' && github.ref_name || inputs.release_version }}
       push_and_sign: ${{ github.event_name == 'push' || inputs.push_and_sign }}
+
+  release-posture-console:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      security-events: write
+    uses: ./.github/workflows/reusable-cra-supply-chain.yml
+    with:
+      service_name: posture-console
+      context_path: apps/posture-console
+      dockerfile_path: apps/posture-console/Dockerfile
+      release_version: ${{ github.event_name == 'push' && github.ref_name || inputs.release_version }}
+      push_and_sign: ${{ github.event_name == 'push' || inputs.push_and_sign }}

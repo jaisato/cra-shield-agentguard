@@ -161,6 +161,27 @@ jobs:
           uv run ruff check src tests
           uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
 
+  posture-console-tests-and-lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/posture-console/package-lock.json
+      - name: Run posture-console typecheck, lint, Vitest (>=95% coverage), and build
+        working-directory: apps/posture-console
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          npm run test:coverage
+          npm run build
+
   docker-compose-validate:
     runs-on: ubuntu-latest
     permissions:
@@ -179,6 +200,8 @@ jobs:
         run: docker build ./services/cra-correlator
       - name: Build agentguard Docker image
         run: docker build ./services/agentguard
+      - name: Build posture-console Docker image
+        run: docker build ./apps/posture-console
 
   secret-scan:
     runs-on: ubuntu-latest

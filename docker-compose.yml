@@ -199,3 +199,35 @@ services:
       timeout: 3s
       retries: 5
       start_period: 3s
+
+  posture-console:
+    build:
+      context: ./apps/posture-console
+      dockerfile: Dockerfile
+    container_name: cra-posture-console
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:noexec,nosuid,size=32m
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      cra-correlator:
+        condition: service_healthy
+      target-agent:
+        condition: service_healthy
+      agentguard:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${POSTURE_CONSOLE_PORT:-5173}:8080"
+    networks:
+      - edge_net
+      - internal_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
