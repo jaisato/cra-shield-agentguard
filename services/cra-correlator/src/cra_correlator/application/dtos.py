@@ -28,7 +28,9 @@ class CorrelationRunReport:
     eol_releases_skipped: int
     purls_scanned: int
     new_incidents_created: int
+    escalated_to_art14_kev: int
     art14_kev_alerts_triggered: int
+    alert_failures: int
     euvd_degraded: bool
     cisa_degraded: bool
     elapsed_ms: float

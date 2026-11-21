@@ -11,13 +11,17 @@ class InvalidInputError(DomainError):
     """Raised when a domain value object or command violates invariants."""
 
 
-class ReleaseNotFoundError(DomainError):
-    """Raised when a product release cannot be found."""
-
-
 class IncidentNotFoundError(DomainError):
     """Raised when a CRA incident cannot be found."""
 
 
-class IntelFeedUnavailableError(DomainError):
+class IntelFeedError(DomainError):
+    """Raised when an external vulnerability intelligence feed fails or returns invalid data."""
+
+
+class IntelFeedUnavailableError(IntelFeedError):
     """Raised when ALL active KEV intelligence sources fail simultaneously."""
+
+
+class IssueTrackerError(DomainError):
+    """Raised when creating or updating a CRA Article 14 tracking issue fails."""

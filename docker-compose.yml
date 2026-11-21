@@ -138,7 +138,7 @@ services:
     environment:
       CRA_CORRELATOR_PORT: 8003
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://cra_admin:cra_dev_password_change_me@postgres:5432/cra_shield}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-cra_admin}:${POSTGRES_PASSWORD:-cra_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-cra_shield}}
       ENISA_EUVD_BASE_URL: ${ENISA_EUVD_BASE_URL:-https://euvdservices.enisa.europa.eu/api}
       OSV_API_URL: ${OSV_API_URL:-https://api.osv.dev/v1/querybatch}
       CISA_KEV_URL: ${CISA_KEV_URL:-https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json}

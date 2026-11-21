@@ -9,10 +9,10 @@ from enum import StrEnum
 
 from cra_correlator.domain.exceptions import InvalidInputError
 
-_CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$")
-_EUVD_RE = re.compile(r"^EUVD-\d{4}-\d{4,}$")
-_PURL_RE = re.compile(r"^pkg:[a-z0-9._+-]+/.+$")
-_DIGEST_RE = re.compile(r"^sha256:[a-f0-9]{64}$")
+_CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}\Z")
+_EUVD_RE = re.compile(r"^EUVD-\d{4}-\d{4,}\Z")
+_PURL_RE = re.compile(r"^pkg:[a-z0-9._+-]+/[^\s\x00-\x1f\x7f]+@[^\s\x00-\x1f\x7f]+\Z")
+_DIGEST_RE = re.compile(r"^sha256:[a-f0-9]{64}\Z")
 
 
 class RiskTier(StrEnum):
@@ -74,14 +74,16 @@ class EuvdId:
 
 @dataclass(frozen=True, slots=True)
 class Purl:
-    """Validated Package URL (pkg:<ecosystem>/<name>@<version>)."""
+    """Validated versioned Package URL (pkg:<ecosystem>/<name>@<version>) without whitespace."""
 
     value: str
 
     def __post_init__(self) -> None:
+        if any(ch in self.value for ch in ("\n", "\r", "\x00")):
+            raise InvalidInputError(f"Invalid versioned Package URL (PURL): {self.value!r}")
         cleaned = self.value.strip()
         if not _PURL_RE.match(cleaned):
-            raise InvalidInputError(f"Invalid Package URL (PURL): {self.value!r}")
+            raise InvalidInputError(f"Invalid versioned Package URL (PURL): {self.value!r}")
         object.__setattr__(self, "value", cleaned)
 
 

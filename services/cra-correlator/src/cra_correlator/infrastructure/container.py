@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import Engine
@@ -31,6 +32,16 @@ from cra_correlator.infrastructure.persistence import (
     create_correlator_engine,
 )
 
+USER_AGENT = "CRA-Shield-Correlator/0.1.0 (+https://cra-shield-agentguard.jasato.com)"
+
+
+def _validate_feed_url(url: str, name: str, *, require_https: bool) -> str:
+    parsed = urlparse(url.strip())
+    allowed = {"https"} if require_https else {"http", "https"}
+    if parsed.scheme not in allowed or not parsed.hostname:
+        raise ValueError(f"Invalid URL scheme/host for {name}: {url!r}")
+    return url.strip()
+
 
 @dataclass(frozen=True, slots=True)
 class CraCorrelatorContainer:
@@ -42,6 +53,7 @@ class CraCorrelatorContainer:
     triage_vex: TriageIncidentVexUseCase
     export_vex: ExportIncidentVexUseCase
     engine: Engine
+    api_key: str | None = None
     http_client: httpx.Client | None = None
 
     def close(self) -> None:
@@ -54,24 +66,46 @@ def build_container(
     *,
     database_url: str | None = None,
     http_client: httpx.Client | None = None,
+    api_key: str | None = None,
 ) -> CraCorrelatorContainer:
-    """Assemble adapters from environment variables."""
+    """Assemble and validate adapters from environment variables."""
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    require_https = app_env == "production"
+
     db_url = database_url or os.getenv("DATABASE_URL", "sqlite:///:memory:")
-    euvd_base = os.getenv("ENISA_EUVD_BASE_URL", "https://euvdservices.enisa.europa.eu/api")
-    osv_url = os.getenv("OSV_API_URL", "https://api.osv.dev/v1/querybatch")
-    cisa_url = os.getenv(
+    euvd_base = _validate_feed_url(
+        os.getenv("ENISA_EUVD_BASE_URL", "https://euvdservices.enisa.europa.eu/api"),
+        "ENISA_EUVD_BASE_URL",
+        require_https=require_https,
+    )
+    osv_url = _validate_feed_url(
+        os.getenv("OSV_API_URL", "https://api.osv.dev/v1/querybatch"),
+        "OSV_API_URL",
+        require_https=require_https,
+    )
+    cisa_url = _validate_feed_url(
+        os.getenv(
+            "CISA_KEV_URL",
+            "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+        ),
         "CISA_KEV_URL",
-        "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+        require_https=require_https,
     )
     github_repo = os.getenv("GITHUB_REPOSITORY", "jaisato/cra-shield-agentguard")
     github_token = os.getenv("GITHUB_ISSUE_TOKEN", "").strip()
+    env_api_key = os.getenv("CRA_CORRELATOR_API_KEY", "").strip() or None
+    effective_api_key = api_key if api_key is not None else env_api_key
 
     engine = create_correlator_engine(db_url)
     release_repo = SqlAlchemyReleaseRepository(engine)
     incident_repo = SqlAlchemyIncidentRepository(engine)
 
     owned_client = http_client is None
-    client = http_client or httpx.Client(timeout=15.0, follow_redirects=False)
+    client = http_client or httpx.Client(
+        timeout=15.0,
+        follow_redirects=False,
+        headers={"User-Agent": USER_AGENT},
+    )
 
     issue_tracker: IssueTrackerPort
     if github_token:
@@ -95,5 +129,6 @@ def build_container(
         triage_vex=TriageIncidentVexUseCase(incident_repo),
         export_vex=ExportIncidentVexUseCase(incident_repo),
         engine=engine,
+        api_key=effective_api_key,
         http_client=client if owned_client else None,
     )

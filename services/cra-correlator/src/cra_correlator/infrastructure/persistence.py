@@ -1,22 +1,28 @@
-"""SQLAlchemy 2.0 Persistence Adapters supporting PostgreSQL 16 (prod/Docker) and SQLite (tests)."""
+"""SQLAlchemy 2.0 Persistence Adapters with atomic ON CONFLICT upserts (PostgreSQL & SQLite)."""
 
 from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import (
     Boolean,
     Column,
     Engine,
     Float,
+    ForeignKey,
+    Index,
     MetaData,
     String,
     Table,
     Text,
     create_engine,
     select,
+    text,
 )
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.pool import StaticPool
 
 from cra_correlator.domain import (
@@ -54,7 +60,12 @@ incidents_table = Table(
     "cra_incidents",
     metadata,
     Column("incident_id", String(64), primary_key=True),
-    Column("release_id", String(64), nullable=False),
+    Column(
+        "release_id",
+        String(64),
+        ForeignKey("cra_releases.release_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
     Column("product_name", String(128), nullable=False),
     Column("release_version", String(64), nullable=False),
     Column("cve_id", String(32), nullable=False),
@@ -73,18 +84,39 @@ incidents_table = Table(
     Column("vex_detail", Text, nullable=False),
     Column("github_issue_url", String(512), nullable=True),
     Column("vex_document_json", Text, nullable=False),
+    Index("ix_cra_incidents_release_id", "release_id"),
+    Index("ix_cra_incidents_cve_id", "cve_id"),
+    Index("ix_cra_incidents_risk_vex", "risk_tier", "vex_state"),
 )
 
 
 def create_correlator_engine(database_url: str) -> Engine:
     """Create a SQLAlchemy engine for PostgreSQL or SQLite and ensure tables exist."""
-    kwargs: dict[str, object] = {"future": True}
-    if database_url.startswith("sqlite:///:memory:"):
+    kwargs: dict[str, Any] = {"future": True, "pool_pre_ping": True}
+    if database_url.startswith("sqlite:"):
         kwargs["connect_args"] = {"check_same_thread": False}
-        kwargs["poolclass"] = StaticPool
+        if database_url.startswith("sqlite:///:memory:"):
+            kwargs["poolclass"] = StaticPool
     engine = create_engine(database_url, **kwargs)
     metadata.create_all(engine)
     return engine
+
+
+def ping_database(engine: Engine) -> bool:
+    """Lightweight readiness probe executing SELECT 1 without loading table payloads."""
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
+    return True
+
+
+def _atomic_upsert(engine: Engine, table: Table, pk_col: str, values: dict[str, Any]) -> None:
+    """Perform dialect-native atomic ON CONFLICT DO UPDATE upsert."""
+    insert_fn = pg_insert if engine.dialect.name == "postgresql" else sqlite_insert
+    stmt = insert_fn(table).values(**values)
+    update_cols = {k: v for k, v in values.items() if k != pk_col}
+    stmt = stmt.on_conflict_do_update(index_elements=[pk_col], set_=update_cols)
+    with engine.begin() as conn:
+        conn.execute(stmt)
 
 
 def _parse_utc(raw: str) -> datetime:
@@ -149,7 +181,7 @@ def _row_to_incident(row: object) -> CraIncident:
 
 
 class SqlAlchemyReleaseRepository:
-    """SQLAlchemy adapter implementing ReleaseRepositoryPort."""
+    """SQLAlchemy adapter implementing ReleaseRepositoryPort with atomic upserts."""
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
@@ -176,20 +208,7 @@ class SqlAlchemyReleaseRepository:
             ),
             "evidence_json": json.dumps(release.evidence_json),
         }
-        with self._engine.begin() as conn:
-            exists = conn.execute(
-                select(releases_table.c.release_id).where(
-                    releases_table.c.release_id == release.release_id
-                )
-            ).first()
-            if exists is None:
-                conn.execute(releases_table.insert().values(**values))
-            else:
-                conn.execute(
-                    releases_table.update()
-                    .where(releases_table.c.release_id == release.release_id)
-                    .values(**values)
-                )
+        _atomic_upsert(self._engine, releases_table, "release_id", values)
 
     def get_by_id(self, release_id: str) -> ProductRelease | None:
         with self._engine.connect() as conn:
@@ -207,7 +226,7 @@ class SqlAlchemyReleaseRepository:
 
 
 class SqlAlchemyIncidentRepository:
-    """SQLAlchemy adapter implementing IncidentRepositoryPort."""
+    """SQLAlchemy adapter implementing IncidentRepositoryPort with atomic upserts."""
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
@@ -237,20 +256,7 @@ class SqlAlchemyIncidentRepository:
             "github_issue_url": incident.github_issue_url,
             "vex_document_json": json.dumps(incident.vex_document),
         }
-        with self._engine.begin() as conn:
-            exists = conn.execute(
-                select(incidents_table.c.incident_id).where(
-                    incidents_table.c.incident_id == incident.incident_id
-                )
-            ).first()
-            if exists is None:
-                conn.execute(incidents_table.insert().values(**values))
-            else:
-                conn.execute(
-                    incidents_table.update()
-                    .where(incidents_table.c.incident_id == incident.incident_id)
-                    .values(**values)
-                )
+        _atomic_upsert(self._engine, incidents_table, "incident_id", values)
 
     def get_by_id(self, incident_id: str) -> CraIncident | None:
         with self._engine.connect() as conn:

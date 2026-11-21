@@ -1,8 +1,9 @@
-name: Daily CRA/NIS2 Vulnerability Correlator (ENISA EUVD + OSV + CISA KEV)
+name: Scheduled CRA/NIS2 Vulnerability Correlator (ENISA EUVD + OSV + CISA KEV)
 
 on:
   schedule:
-    - cron: "0 6 * * *"
+    # Twice daily after ENISA's 07:00 UTC KEV publish window to maximize 24h CRA Art. 14 SLA margin
+    - cron: "30 7,19 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -19,15 +20,33 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
-      - name: Run daily CRA/NIS2 correlation against ENISA EUVD, OSV, and CISA KEV
+      - name: Verify persistent CRA database secret is configured (fail-closed)
+        env:
+          HAS_DB_URL: ${{ secrets.CRA_DATABASE_URL != '' }}
+        run: |
+          if [ "$HAS_DB_URL" != "true" ]; then
+            echo "ERROR: CRA_DATABASE_URL secret is required for persistent cross-run CRA surveillance." >&2
+            exit 1
+          fi
+
+      - name: Run CRA/NIS2 correlation against ENISA EUVD, OSV, and CISA KEV
         working-directory: services/cra-correlator
         env:
-          DATABASE_URL: ${{ secrets.CRA_DATABASE_URL || 'sqlite:///./cra_correlator.db' }}
+          APP_ENV: production
+          DATABASE_URL: ${{ secrets.CRA_DATABASE_URL }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_ISSUE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ENISA_EUVD_BASE_URL: https://euvdservices.enisa.europa.eu/api
           OSV_API_URL: https://api.osv.dev/v1/querybatch
           CISA_KEV_URL: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
         run: |
-          uv sync --locked
-          PYTHONPATH=src uv run python -m cra_correlator.infrastructure.cli
+          uv sync --locked --no-dev
+          PYTHONPATH=src uv run python -m cra_correlator.infrastructure.cli > correlation-report.json
+          cat correlation-report.json
+
+      - name: Upload CRA correlation audit report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cra-correlation-report-${{ github.run_id }}
+          path: services/cra-correlator/correlation-report.json
+          retention-days: 90

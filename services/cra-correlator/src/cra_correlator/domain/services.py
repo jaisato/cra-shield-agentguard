@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,8 +19,46 @@ from cra_correlator.domain.value_objects import (
 )
 
 
-def compute_sla_countdown(deadlines: Article14Deadlines, now: datetime) -> dict[str, Any]:
+def _cvss_severity_label(score: float) -> str:
+    if score >= 9.0:
+        return "critical"
+    if score >= 7.0:
+        return "high"
+    if score >= 4.0:
+        return "medium"
+    return "low"
+
+
+def compute_sla_countdown(
+    deadlines: Article14Deadlines,
+    now: datetime,
+    *,
+    risk_tier: RiskTier = RiskTier.P0_CRA_ART14_KEV,
+    vex_state: VexState = VexState.IN_TRIAGE,
+) -> dict[str, Any]:
     """Calculate remaining seconds and urgency status for CRA Article 14 deadlines."""
+    base = {
+        "early_warning_24h": deadlines.early_warning_24h.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "notification_72h": deadlines.notification_72h.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "final_report_14d": deadlines.final_report_14d.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    if risk_tier is not RiskTier.P0_CRA_ART14_KEV:
+        return {
+            **base,
+            "urgency": "NOT_APPLICABLE",
+            "remaining_24h_seconds": None,
+            "remaining_72h_seconds": None,
+            "remaining_14d_seconds": None,
+        }
+    if vex_state in {VexState.NOT_AFFECTED, VexState.RESOLVED}:
+        return {
+            **base,
+            "urgency": "CLOSED",
+            "remaining_24h_seconds": 0,
+            "remaining_72h_seconds": 0,
+            "remaining_14d_seconds": 0,
+        }
+
     now_utc = now.astimezone(UTC)
     rem_24h = int((deadlines.early_warning_24h - now_utc).total_seconds())
     rem_72h = int((deadlines.notification_72h - now_utc).total_seconds())
@@ -33,13 +72,11 @@ def compute_sla_countdown(deadlines: Article14Deadlines, now: datetime) -> dict[
         urgency = "ON_TRACK"
 
     return {
+        **base,
         "urgency": urgency,
         "remaining_24h_seconds": max(0, rem_24h),
         "remaining_72h_seconds": max(0, rem_72h),
         "remaining_14d_seconds": max(0, rem_14d),
-        "early_warning_24h": deadlines.early_warning_24h.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "notification_72h": deadlines.notification_72h.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "final_report_14d": deadlines.final_report_14d.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
 
@@ -58,29 +95,43 @@ def build_cyclonedx_vex(
     detail: str,
     generated_at: datetime,
 ) -> dict[str, Any]:
-    """Build a standards-compliant CycloneDX 1.6 VEX document for a correlated finding."""
+    """Build a standards-compliant CycloneDX 1.6 VEX document with resolved component refs."""
     analysis: dict[str, Any] = {
         "state": vex_state.value,
         "detail": detail,
     }
-    if justification is not None:
+    if vex_state is VexState.NOT_AFFECTED and justification is not None:
         analysis["justification"] = justification.value
+
+    comp_name = affected_purl.value.split("/", 1)[-1].split("@", 1)[0]
+    comp_ver = affected_purl.value.rsplit("@", 1)[-1]
+    bom_ref = affected_purl.value
 
     vuln_entry: dict[str, Any] = {
         "id": cve_id.value,
         "source": {"name": "+".join(sources) if sources else "OSV"},
         "description": summary,
         "analysis": analysis,
-        "affects": [{"ref": affected_purl.value}],
+        "affects": [{"ref": bom_ref}],
     }
     if euvd_id is not None:
         vuln_entry["references"] = [{"id": euvd_id.value, "source": {"name": "ENISA-EUVD"}}]
     if cvss_score is not None:
-        vuln_entry["ratings"] = [{"score": cvss_score, "method": "CVSSv31"}]
+        vuln_entry["ratings"] = [
+            {
+                "score": cvss_score,
+                "severity": _cvss_severity_label(cvss_score),
+                "method": "CVSSv31",
+            }
+        ]
+
+    serial_seed = f"{product_name}:{release_version}:{cve_id.value}:{affected_purl.value}"
+    serial_uuid = uuid.uuid5(uuid.NAMESPACE_URL, serial_seed)
 
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.6",
+        "serialNumber": f"urn:uuid:{serial_uuid}",
         "version": 1,
         "metadata": {
             "timestamp": generated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -90,6 +141,15 @@ def build_cyclonedx_vex(
                 "version": release_version,
             },
         },
+        "components": [
+            {
+                "type": "library",
+                "bom-ref": bom_ref,
+                "name": comp_name,
+                "version": comp_ver,
+                "purl": affected_purl.value,
+            }
+        ],
         "vulnerabilities": [vuln_entry],
     }
 

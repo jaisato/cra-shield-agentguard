@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import logging
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -21,8 +23,10 @@ from cra_correlator.domain import (
     ImageDigest,
     IncidentNotFoundError,
     IncidentRepositoryPort,
+    IntelFeedError,
     IntelFeedUnavailableError,
     InvalidInputError,
+    IssueTrackerError,
     IssueTrackerPort,
     KevEntry,
     OsvIntelPort,
@@ -38,6 +42,8 @@ from cra_correlator.domain import (
     compute_sla_countdown,
     correlate_release_vulnerabilities,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_iso_datetime(raw: str, field_name: str) -> datetime:
@@ -109,14 +115,14 @@ class RegisterReleaseUseCase:
             support_window=window,
             signature_verified=cmd.signature_verified,
             components=components,
-            evidence_json=dict(cmd.evidence_json),
+            evidence_json=copy.deepcopy(cmd.evidence_json),
         )
         self._release_repo.save(release)
         return release
 
 
 class RunCorrelationUseCase:
-    """Correlates all in-support releases against ENISA EUVD KEV + CISA KEV + OSV with failover."""
+    """Correlates active supported releases against ENISA EUVD + CISA KEV + OSV with escalation."""
 
     def __init__(
         self,
@@ -146,13 +152,15 @@ class RunCorrelationUseCase:
         try:
             for entry in self._euvd_intel.fetch_kev_entries():
                 euvd_index[entry.cve_id.value] = entry
-        except Exception:
+        except IntelFeedError as exc:
+            logger.warning("ENISA EUVD KEV degraded; falling back to CISA KEV: %s", exc)
             euvd_degraded = True
 
         try:
             for entry in self._cisa_intel.fetch_kev_entries():
                 cisa_index[entry.cve_id.value] = entry
-        except Exception:
+        except IntelFeedError as exc:
+            logger.warning("CISA KEV degraded; relying on ENISA EUVD KEV: %s", exc)
             cisa_degraded = True
 
         if euvd_degraded and cisa_degraded:
@@ -165,7 +173,9 @@ class RunCorrelationUseCase:
         eol_count = len(all_releases) - len(active_releases)
 
         new_incidents = 0
+        escalated_count = 0
         art14_alerts = 0
+        alert_failures = 0
         total_purls = 0
         tracked_ids: list[str] = []
 
@@ -185,17 +195,59 @@ class RunCorrelationUseCase:
             for candidate in candidates:
                 existing = self._incident_repo.get_by_id(candidate.incident_id)
                 if existing is not None:
-                    tracked_ids.append(existing.incident_id)
+                    merged_sources = tuple(
+                        dict.fromkeys((*existing.intel_sources, *candidate.intel_sources))
+                    )
+                    refreshed_vex = build_cyclonedx_vex(
+                        product_name=existing.product_name,
+                        release_version=existing.release_version,
+                        cve_id=existing.cve_id,
+                        euvd_id=existing.euvd_id or candidate.euvd_id,
+                        affected_purl=existing.affected_purl,
+                        sources=merged_sources,
+                        summary=existing.summary,
+                        cvss_score=(
+                            candidate.cvss_score
+                            if candidate.cvss_score is not None
+                            else existing.cvss_score
+                        ),
+                        vex_state=existing.vex_state,
+                        justification=existing.vex_justification,
+                        detail=existing.vex_detail,
+                        generated_at=current_time,
+                    )
+                    reconciled, should_alert = existing.reconcile_intelligence(
+                        incoming=candidate,
+                        observed_at=current_time,
+                        refreshed_vex=refreshed_vex,
+                    )
+                    if (
+                        existing.risk_tier is not RiskTier.P0_CRA_ART14_KEV
+                        and reconciled.risk_tier is RiskTier.P0_CRA_ART14_KEV
+                    ):
+                        escalated_count += 1
+
+                    # Persist state BEFORE calling external issue tracker for fault isolation
+                    self._incident_repo.save(reconciled)
+                    if should_alert:
+                        reconciled, alerted, failed = self._try_alert_issue(reconciled)
+                        art14_alerts += alerted
+                        alert_failures += failed
+                        if alerted:
+                            self._incident_repo.save(reconciled)
+                    tracked_ids.append(reconciled.incident_id)
                     continue
 
+                # Brand-new incident: persist first, then open Art. 14 issue if P0 KEV
+                self._incident_repo.save(candidate)
+                new_incidents += 1
                 saved = candidate
                 if candidate.risk_tier is RiskTier.P0_CRA_ART14_KEV:
-                    issue_url = self._issue_tracker.open_article14_issue(candidate)
-                    saved = replace(candidate, github_issue_url=issue_url)
-                    art14_alerts += 1
-
-                self._incident_repo.save(saved)
-                new_incidents += 1
+                    saved, alerted, failed = self._try_alert_issue(candidate)
+                    art14_alerts += alerted
+                    alert_failures += failed
+                    if alerted:
+                        self._incident_repo.save(saved)
                 tracked_ids.append(saved.incident_id)
 
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
@@ -204,12 +256,22 @@ class RunCorrelationUseCase:
             eol_releases_skipped=eol_count,
             purls_scanned=total_purls,
             new_incidents_created=new_incidents,
+            escalated_to_art14_kev=escalated_count,
             art14_kev_alerts_triggered=art14_alerts,
+            alert_failures=alert_failures,
             euvd_degraded=euvd_degraded,
             cisa_degraded=cisa_degraded,
             elapsed_ms=elapsed_ms,
             incident_ids=tuple(tracked_ids),
         )
+
+    def _try_alert_issue(self, incident: CraIncident) -> tuple[CraIncident, int, int]:
+        try:
+            issue_url = self._issue_tracker.open_article14_issue(incident)
+            return replace(incident, github_issue_url=issue_url), 1, 0
+        except IssueTrackerError as exc:
+            logger.error("Failed opening CRA Art. 14 issue for %s: %s", incident.incident_id, exc)
+            return incident, 0, 1
 
 
 class TriageIncidentVexUseCase:
@@ -262,7 +324,7 @@ class TriageIncidentVexUseCase:
 
 
 class ExportIncidentVexUseCase:
-    """Retrieves the CycloneDX 1.6 VEX JSON document for a CRA incident."""
+    """Retrieves a defensive copy of the CycloneDX 1.6 VEX JSON document for a CRA incident."""
 
     def __init__(self, incident_repo: IncidentRepositoryPort) -> None:
         self._incident_repo = incident_repo
@@ -271,7 +333,7 @@ class ExportIncidentVexUseCase:
         incident = self._incident_repo.get_by_id(incident_id)
         if incident is None:
             raise IncidentNotFoundError(f"CRA incident not found: {incident_id!r}")
-        return dict(incident.vex_document)
+        return copy.deepcopy(incident.vex_document)
 
 
 class GetPostureSummaryUseCase:
@@ -320,7 +382,9 @@ class GetPostureSummaryUseCase:
                 and inc.vex_state not in {VexState.NOT_AFFECTED, VexState.RESOLVED}
             ):
                 open_art14 += 1
-            sla = compute_sla_countdown(inc.deadlines, current)
+            sla = compute_sla_countdown(
+                inc.deadlines, current, risk_tier=inc.risk_tier, vex_state=inc.vex_state
+            )
             incident_rows.append(
                 {
                     "incident_id": inc.incident_id,

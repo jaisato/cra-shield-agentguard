@@ -1,4 +1,4 @@
-"""CLI Inbound Adapter for scheduled daily CRA/NIS2 vulnerability correlation."""
+"""CLI Inbound Adapter for scheduled CRA/NIS2 vulnerability correlation."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from cra_correlator.infrastructure.container import CraCorrelatorContainer, buil
 
 
 def run_daily_job(container: CraCorrelatorContainer | None = None) -> dict[str, object]:
-    """Run one complete daily correlation cycle and return a structured JSON report."""
+    """Run one complete correlation cycle and return a structured JSON audit report."""
     owns = container is None
     ctx = container or build_container()
     try:
@@ -18,7 +18,9 @@ def run_daily_job(container: CraCorrelatorContainer | None = None) -> dict[str, 
             "eol_releases_skipped": report.eol_releases_skipped,
             "purls_scanned": report.purls_scanned,
             "new_incidents_created": report.new_incidents_created,
+            "escalated_to_art14_kev": report.escalated_to_art14_kev,
             "art14_kev_alerts_triggered": report.art14_kev_alerts_triggered,
+            "alert_failures": report.alert_failures,
             "euvd_degraded": report.euvd_degraded,
             "cisa_degraded": report.cisa_degraded,
             "elapsed_ms": report.elapsed_ms,
