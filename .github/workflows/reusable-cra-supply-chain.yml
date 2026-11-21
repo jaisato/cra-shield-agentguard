@@ -60,12 +60,13 @@ jobs:
       SUPPORT_MONTHS: ${{ inputs.support_months }}
       CONTACT_EMAIL: ${{ inputs.contact_email }}
       PUSH_AND_SIGN: ${{ inputs.push_and_sign }}
-      JOB_WORKFLOW_REF: ${{ job.workflow_ref }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Normalize OCI image reference (GHCR lowercase requirement)
+      - name: Normalize OCI image reference & capture callee workflow ref
+        env:
+          STEP_WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           OWNER_LOWER="$(printf '%s' "$RAW_OWNER" | tr '[:upper:]' '[:lower:]')"
           SERVICE_LOWER="$(printf '%s' "$RAW_SERVICE_NAME" | tr '[:upper:]' '[:lower:]')"
@@ -75,6 +76,7 @@ jobs:
           fi
           echo "SERVICE_NAME=${SERVICE_LOWER}" >> "$GITHUB_ENV"
           echo "IMAGE_REF=ghcr.io/${OWNER_LOWER}/cra-shield-${SERVICE_LOWER}" >> "$GITHUB_ENV"
+          echo "JOB_WORKFLOW_REF=${STEP_WORKFLOW_REF}" >> "$GITHUB_ENV"
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -190,7 +192,7 @@ jobs:
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
             --certificate-identity "$CERT_IDENTITY" \
             "$SCAN_REF")"
-          REKOR_LOG_ID="$(printf '%s' "$VERIFY_JSON" | python3 -c "import json, sys; data = json.load(sys.stdin); print(data[0].get('optional', {}).get('Bundle', {}).get('Payload', {}).get('logID', ''))")"
+          REKOR_LOG_ID="$(printf '%s' "$VERIFY_JSON" | python3 -c "import json, sys; data = json.load(sys.stdin); print((((data[0].get('optional') or {}).get('Bundle') or {}).get('Payload') or {}).get('logID', '') if isinstance(data, list) and data else '')")"
           cosign verify-attestation \
             --type cyclonedx \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
