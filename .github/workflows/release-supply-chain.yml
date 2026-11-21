@@ -48,3 +48,17 @@ jobs:
       aibom_manifest_path: services/target-agent/aibom-manifest.yaml
       release_version: ${{ github.event_name == 'push' && github.ref_name || inputs.release_version }}
       push_and_sign: ${{ github.event_name == 'push' || inputs.push_and_sign }}
+
+  release-cra-correlator:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      security-events: write
+    uses: ./.github/workflows/reusable-cra-supply-chain.yml
+    with:
+      service_name: cra-correlator
+      context_path: services/cra-correlator
+      dockerfile_path: services/cra-correlator/Dockerfile
+      release_version: ${{ github.event_name == 'push' && github.ref_name || inputs.release_version }}
+      push_and_sign: ${{ github.event_name == 'push' || inputs.push_and_sign }}

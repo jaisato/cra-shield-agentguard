@@ -1,0 +1,33 @@
+name: Daily CRA/NIS2 Vulnerability Correlator (ENISA EUVD + OSV + CISA KEV)
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  correlate-sboms:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Run daily CRA/NIS2 correlation against ENISA EUVD, OSV, and CISA KEV
+        working-directory: services/cra-correlator
+        env:
+          DATABASE_URL: ${{ secrets.CRA_DATABASE_URL || 'sqlite:///./cra_correlator.db' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_ISSUE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ENISA_EUVD_BASE_URL: https://euvdservices.enisa.europa.eu/api
+          OSV_API_URL: https://api.osv.dev/v1/querybatch
+          CISA_KEV_URL: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+        run: |
+          uv sync --locked
+          PYTHONPATH=src uv run python -m cra_correlator.infrastructure.cli

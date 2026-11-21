@@ -121,3 +121,39 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
+
+  cra-correlator:
+    build:
+      context: ./services/cra-correlator
+      dockerfile: Dockerfile
+    container_name: cra-correlator
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      CRA_CORRELATOR_PORT: 8003
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://cra_admin:cra_dev_password_change_me@postgres:5432/cra_shield}
+      ENISA_EUVD_BASE_URL: ${ENISA_EUVD_BASE_URL:-https://euvdservices.enisa.europa.eu/api}
+      OSV_API_URL: ${OSV_API_URL:-https://api.osv.dev/v1/querybatch}
+      CISA_KEV_URL: ${CISA_KEV_URL:-https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json}
+      GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-jaisato/cra-shield-agentguard}
+      GITHUB_ISSUE_TOKEN: ${GITHUB_ISSUE_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${CRA_CORRELATOR_PORT:-8003}:8003"
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s

@@ -1,0 +1,44 @@
+[project]
+name = "cra-shield-correlator"
+version = "0.1.0"
+description = "EU CRA/NIS2 Daily Vulnerability Correlator (ENISA EUVD + OSV + CISA KEV), Article 14 SLA Tracker, and CycloneDX VEX Generator"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.28.0",
+    "psycopg[binary]>=3.2.0",
+    "pydantic>=2.10.0",
+    "sqlalchemy>=2.0.36",
+    "uvicorn>=0.34.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.9.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+omit = ["src/cra_correlator/infrastructure/main.py"]
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true
