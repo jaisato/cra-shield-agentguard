@@ -188,8 +188,19 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Validate Docker Compose configuration
-        run: docker compose --env-file .env.example config > /dev/null
+      - name: Validate Docker Compose configuration (local dev + Hetzner prod profiles + Caddyfile)
+        run: |
+          docker compose --env-file .env.example config > /dev/null
+          DIRECT_CFG="$(docker compose --env-file .env.prod.example -f docker-compose.yml -f infra/deploy-hetzner/docker-compose.prod.yml --profile direct-tls config --services)"
+          TUNNEL_CFG="$(docker compose --env-file .env.prod.example -f docker-compose.yml -f infra/deploy-hetzner/docker-compose.prod.yml --profile cloudflare-tunnel config --services)"
+          printf '%s\n' "$DIRECT_CFG" | grep -qx "caddy"
+          ! printf '%s\n' "$DIRECT_CFG" | grep -qx "cloudflared"
+          printf '%s\n' "$TUNNEL_CFG" | grep -qx "cloudflared"
+          ! printf '%s\n' "$TUNNEL_CFG" | grep -qx "caddy"
+          docker run --rm -v "$PWD/infra/deploy-hetzner/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.9.1-alpine \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          bash -n infra/deploy-hetzner/bootstrap-vps.sh
+          shellcheck infra/deploy-hetzner/bootstrap-vps.sh
       - name: Build mcp-server Docker image
         run: docker build ./services/mcp-server
       - name: Build target-agent Docker image (hardened)

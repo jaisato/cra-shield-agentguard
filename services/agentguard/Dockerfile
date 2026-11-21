@@ -11,14 +11,18 @@ RUN go mod download
 
 COPY cmd ./cmd
 COPY internal ./internal
+COPY policies/default-policy.yaml ./policies/default-policy.yaml
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/agentguard ./cmd/agentguard
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/agentguard ./cmd/agentguard \
+    && install -d -m 0755 /out/policies \
+    && install -m 0444 policies/default-policy.yaml /out/policies/default-policy.yaml \
+    && chmod 0555 /out/agentguard
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
 WORKDIR /app
-COPY --from=builder --chown=root:root --chmod=0555 /out/agentguard /app/agentguard
-COPY --chown=root:root --chmod=0444 policies/default-policy.yaml /app/policies/default-policy.yaml
+COPY --from=builder --chown=root:root /out/agentguard /app/agentguard
+COPY --from=builder --chown=root:root /out/policies /app/policies
 
 USER nonroot:nonroot
 EXPOSE 8080

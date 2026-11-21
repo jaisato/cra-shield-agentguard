@@ -1,0 +1,145 @@
+# Production Overlay for Hetzner EU VPS + Cloudflare (https://cra-shield-agentguard.jasato.com)
+# Select EXACTLY ONE mutually exclusive edge profile:
+#   Option A (Direct Caddy Auto-TLS on 80/443):
+#     docker compose --env-file .env -f docker-compose.yml -f infra/deploy-hetzner/docker-compose.prod.yml --profile direct-tls up -d
+#   Option B (Recommended — Cloudflare Zero Trust Tunnel, zero open inbound 80/443 ports):
+#     docker compose --env-file .env -f docker-compose.yml -f infra/deploy-hetzner/docker-compose.prod.yml --profile cloudflare-tunnel up -d
+#
+# CD (.github/workflows/deploy-hetzner.yml) injects Cosign-verified @sha256: image digests via
+# MCP_SERVER_IMAGE / TARGET_AGENT_IMAGE / CRA_CORRELATOR_IMAGE / AGENTGUARD_IMAGE / POSTURE_CONSOLE_IMAGE.
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+services:
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production}
+
+  redis:
+    ports: !reset []
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production}
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  mcp-server:
+    build: !reset null
+    image: ${MCP_SERVER_IMAGE:-ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-mcp-server:${IMAGE_TAG:?IMAGE_TAG must be set}}
+    pull_policy: always
+    ports: !reset []
+
+  target-agent:
+    build: !reset null
+    image: ${TARGET_AGENT_IMAGE:-ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-target-agent:${IMAGE_TAG:?IMAGE_TAG must be set}}
+    pull_policy: always
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      AGENT_MODE: ${AGENT_MODE:-hardened}
+      ALLOW_BASELINE_MODE: ${ALLOW_BASELINE_MODE:-false}
+
+  cra-correlator:
+    build: !reset null
+    image: ${CRA_CORRELATOR_IMAGE:-ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-cra-correlator:${IMAGE_TAG:?IMAGE_TAG must be set}}
+    pull_policy: always
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      CRA_CORRELATOR_API_KEY: ${CRA_CORRELATOR_API_KEY:?CRA_CORRELATOR_API_KEY must be set in production}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in production}
+
+  agentguard:
+    build: !reset null
+    image: ${AGENTGUARD_IMAGE:-ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-agentguard:${IMAGE_TAG:?IMAGE_TAG must be set}}
+    pull_policy: always
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      REDIS_URL: ${REDIS_URL:?REDIS_URL must be set in production}
+      AGENTGUARD_JWT_SECRET: ${AGENTGUARD_JWT_SECRET:?AGENTGUARD_JWT_SECRET must be set in production}
+      AGENTGUARD_AGENT_SECRET: ${AGENTGUARD_AGENT_SECRET:?AGENTGUARD_AGENT_SECRET must be set in production}
+      AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER: ${AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER:-false}
+
+  posture-console:
+    build: !reset null
+    image: ${POSTURE_CONSOLE_IMAGE:-ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-posture-console:${IMAGE_TAG:?IMAGE_TAG must be set}}
+    pull_policy: always
+    ports: !reset []
+
+  caddy:
+    image: caddy:2.9.1-alpine
+    container_name: cra-caddy-edge
+    profiles:
+      - direct-tls
+    restart: unless-stopped
+    read_only: true
+    # Caddy runs with minimal capabilities (only NET_BIND_SERVICE for ports 80/443),
+    # read-only rootfs, no-new-privileges, and bounded tmpfs.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-cra-shield-agentguard.jasato.com}
+      CADDY_EMAIL: ${CADDY_EMAIL:-security@jasato.com}
+    volumes:
+      - ./infra/deploy-hetzner/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      posture-console:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - edge_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null -T 2 http://127.0.0.1:8088/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  cloudflared:
+    image: cloudflare/cloudflared:2025.2.1
+    container_name: cra-cloudflared
+    profiles:
+      - cloudflare-tunnel
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN required for cloudflare-tunnel profile}
+      TUNNEL_METRICS: 127.0.0.1:2000
+    command: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:2000", "run"]
+    depends_on:
+      posture-console:
+        condition: service_healthy
+    networks:
+      - edge_net
+    healthcheck:
+      test: ["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:2000", "ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

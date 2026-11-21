@@ -1,0 +1,45 @@
+{
+	email {$CADDY_EMAIL:security@jasato.com}
+	admin off
+}
+
+# Local loopback-only healthcheck listener for container HEALTHCHECK
+:8088 {
+	bind 127.0.0.1
+	handle /healthz {
+		header Content-Type application/json
+		respond `{"status":"ok","service":"caddy-edge"}` 200
+	}
+	respond 404
+}
+
+{$APP_DOMAIN:cra-shield-agentguard.jasato.com} {
+	encode zstd gzip
+
+	# Explicit defer guarantees Caddy overwrites headers post-upstream without duplicating
+	# security headers emitted by posture-console/security-headers.conf, while still
+	# applying HSTS and defense-in-depth headers to edge-generated responses (e.g. 403).
+	header {
+		defer
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	# Defense-in-depth: never expose internal Prometheus metrics externally
+	@metrics path /metrics /metrics/* /api/guard/metrics /api/guard/metrics/*
+	handle @metrics {
+		respond "Forbidden" 403
+	}
+
+	# All public traffic terminates at posture-console Nginx, which enforces strict CSP
+	# and a 4-route fail-closed API allowlist toward internal microservices.
+	reverse_proxy posture-console:8080 {
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto https
+	}
+}
