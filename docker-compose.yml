@@ -111,6 +111,8 @@ services:
     depends_on:
       mcp-server:
         condition: service_healthy
+      agentguard:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${TARGET_AGENT_PORT:-8002}:8002"
     networks:
@@ -157,3 +159,43 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
+
+  agentguard:
+    build:
+      context: ./services/agentguard
+      dockerfile: Dockerfile
+    container_name: cra-agentguard
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      AGENTGUARD_PORT: 8080
+      APP_ENV: ${APP_ENV:-development}
+      AGENTGUARD_POLICY_PATH: ${AGENTGUARD_POLICY_PATH:-/app/policies/default-policy.yaml}
+      MCP_UPSTREAM_URL: http://mcp-server:8001/mcp
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      AGENTGUARD_JWT_SECRET: ${AGENTGUARD_JWT_SECRET:-dev-only-hmac-secret-minimum-32-chars-replace-in-prod}
+      AGENTGUARD_AGENT_SECRET: ${AGENTGUARD_AGENT_SECRET:-dev-only-nhi-secret-minimum-32-chars-replace-in-prod}
+      AGENTGUARD_RATE_LIMIT_RPM: ${AGENTGUARD_RATE_LIMIT_RPM:-60}
+      AGENTGUARD_MAX_TOKENS_SESSION: ${AGENTGUARD_MAX_TOKENS_SESSION:-8000}
+      AGENTGUARD_MAX_TOOL_CALLS_TURN: ${AGENTGUARD_MAX_TOOL_CALLS_TURN:-5}
+      AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER: ${AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER:-true}
+    depends_on:
+      mcp-server:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${AGENTGUARD_PORT:-8080}:8080"
+    networks:
+      - edge_net
+      - internal_net
+    healthcheck:
+      test: ["CMD", "/app/agentguard", "-healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 3s

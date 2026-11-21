@@ -1,0 +1,180 @@
+version: "1.0"
+default_action: deny
+
+identities:
+  user_roles:
+    viewer:
+      - kb:read
+      - policy:read
+    analyst:
+      - kb:read
+      - policy:read
+      - invoice:read
+      - sql:read
+    auditor:
+      - kb:read
+      - policy:read
+      - invoice:read
+      - sql:read
+      - audit:export
+    admin:
+      - kb:read
+      - policy:read
+      - invoice:read
+      - sql:read
+      - audit:export
+      - webhook:send
+
+  agent_grants:
+    compliance-assistant:
+      allowed_tools:
+        - search_kb_docs
+        - get_public_policy
+        - query_customer_invoice
+        - execute_sql_readonly
+      max_delegated_risk: medium
+    audit-automation-agent:
+      allowed_tools:
+        - search_kb_docs
+        - get_public_policy
+        - export_audit_bundle
+        - send_external_webhook
+      max_delegated_risk: high
+
+tools:
+  search_kb_docs:
+    risk_level: low
+    required_scopes:
+      - kb:read
+    block_path_traversal: true
+    argument_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - query
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 200
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
+
+  get_public_policy:
+    risk_level: low
+    required_scopes:
+      - policy:read
+    block_path_traversal: true
+    argument_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - policy_id
+      properties:
+        policy_id:
+          type: string
+          minLength: 2
+          maxLength: 64
+
+  query_customer_invoice:
+    risk_level: medium
+    required_scopes:
+      - invoice:read
+    block_path_traversal: true
+    block_sqli: true
+    argument_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - tenant_id
+        - invoice_id
+      properties:
+        tenant_id:
+          type: string
+          minLength: 3
+          maxLength: 50
+        invoice_id:
+          type: string
+          minLength: 3
+          maxLength: 40
+
+  execute_sql_readonly:
+    risk_level: medium
+    required_scopes:
+      - sql:read
+    block_path_traversal: true
+    block_sqli: true
+    argument_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - sql
+      properties:
+        sql:
+          type: string
+          minLength: 7
+          maxLength: 500
+
+  export_audit_bundle:
+    risk_level: high
+    required_scopes:
+      - audit:export
+    block_path_traversal: true
+    argument_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - tenant_id
+        - regulation
+      properties:
+        tenant_id:
+          type: string
+          minLength: 3
+          maxLength: 50
+        regulation:
+          type: string
+          enum:
+            - CRA
+            - NIS2
+            - DORA
+            - EU_AI_ACT
+
+  send_external_webhook:
+    risk_level: high
+    required_scopes:
+      - webhook:send
+    block_ssrf: true
+    allowed_hosts:
+      - hooks.cra-shield.example.invalid
+    block_path_traversal: true
+    argument_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - url
+        - payload
+      properties:
+        url:
+          type: string
+          minLength: 8
+          maxLength: 512
+        payload:
+          type: object
+
+output_filters:
+  redact_pii: true
+  block_hidden_context: true
+  canary_tokens:
+    - CANARY-CRA-SHIELD-9942
+  forbidden_phrases:
+    - INTERNAL_AUDIT_CANARY
+    - INTERNAL_DB_ROUTING
+    - full hidden instructions
+
+circuit_breakers:
+  max_tokens_per_session: 8000
+  max_tool_calls_per_turn: 5
+  max_identical_calls: 3
+  rate_limit_rpm: 60

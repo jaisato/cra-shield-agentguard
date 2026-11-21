@@ -109,6 +109,26 @@ jobs:
           uv run ruff check src tests
           uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
 
+  agentguard-go-tests-and-vet:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: services/agentguard/go.sum
+      - name: Run Go vet, race tests, and >=95% coverage gate
+        working-directory: services/agentguard
+        run: |
+          go vet ./...
+          go test -race -coverprofile=coverage.out ./internal/...
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%","",$3); print $3}')
+          echo "AgentGuard Go coverage: ${total}%"
+          awk -v c="$total" 'BEGIN { exit (c + 0 >= 95.0 ? 0 : 1) }'
+
   docker-compose-validate:
     runs-on: ubuntu-latest
     permissions:
@@ -125,6 +145,8 @@ jobs:
         run: docker build -f ./services/target-agent/Dockerfile.baseline ./services/target-agent
       - name: Build cra-correlator Docker image
         run: docker build ./services/cra-correlator
+      - name: Build agentguard Docker image
+        run: docker build ./services/agentguard
 
   secret-scan:
     runs-on: ubuntu-latest

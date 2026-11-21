@@ -164,6 +164,12 @@ def test_agentguard_policy_schema_accepts_valid_payload() -> None:
     schema = load_json_schema(SCHEMAS_DIR / "agentguard-policy.schema.json")
     assert validate_against_schema(_valid_agentguard_policy(), schema) == []
 
+    # Validate the live AgentGuard default YAML policy against the canonical JSON Schema
+    live_policy = load_yaml_file(
+        REPO_ROOT / "services" / "agentguard" / "policies" / "default-policy.yaml"
+    )
+    assert validate_against_schema(live_policy, schema) == []
+
 
 def test_agentguard_policy_schema_enforces_default_deny_and_boundaries() -> None:
     schema = load_json_schema(SCHEMAS_DIR / "agentguard-policy.schema.json")
