@@ -1,0 +1,122 @@
+# Production Overlay for Hetzner EU VPS + Cloudflare (https://cra-shield-agentguard.jasato.com)
+# Usage:
+#   docker compose --env-file .env -f docker-compose.yml -f infra/deploy-hetzner/docker-compose.prod.yml up -d
+# With Cloudflare Zero Trust Tunnel (recommended — avoids opening inbound 80/443 on VPS):
+#   docker compose --env-file .env -f docker-compose.yml -f infra/deploy-hetzner/docker-compose.prod.yml --profile cloudflare-tunnel up -d
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+services:
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production}
+
+  redis:
+    ports: !reset []
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production}
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  mcp-server:
+    image: ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-mcp-server:${IMAGE_TAG:?IMAGE_TAG must be set}
+    pull_policy: always
+    ports: !reset []
+
+  target-agent:
+    image: ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-target-agent:${IMAGE_TAG:?IMAGE_TAG must be set}
+    pull_policy: always
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      AGENT_MODE: ${AGENT_MODE:-hardened}
+      ALLOW_BASELINE_MODE: ${ALLOW_BASELINE_MODE:-false}
+
+  cra-correlator:
+    image: ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-cra-correlator:${IMAGE_TAG:?IMAGE_TAG must be set}
+    pull_policy: always
+    ports: !reset []
+    environment:
+      CRA_CORRELATOR_API_KEY: ${CRA_CORRELATOR_API_KEY:?CRA_CORRELATOR_API_KEY must be set in production}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set in production}
+
+  agentguard:
+    image: ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-agentguard:${IMAGE_TAG:?IMAGE_TAG must be set}
+    pull_policy: always
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      REDIS_URL: ${REDIS_URL:?REDIS_URL must be set in production}
+      AGENTGUARD_JWT_SECRET: ${AGENTGUARD_JWT_SECRET:?AGENTGUARD_JWT_SECRET must be set in production}
+      AGENTGUARD_AGENT_SECRET: ${AGENTGUARD_AGENT_SECRET:?AGENTGUARD_AGENT_SECRET must be set in production}
+      AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER: ${AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER:-false}
+
+  posture-console:
+    image: ghcr.io/${GHCR_OWNER:-jaisato}/cra-shield-posture-console:${IMAGE_TAG:?IMAGE_TAG must be set}
+    pull_policy: always
+    ports: !reset []
+
+  caddy:
+    image: caddy:2.9.1-alpine
+    container_name: cra-caddy-edge
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-cra-shield-agentguard.jasato.com}
+      CADDY_EMAIL: ${CADDY_EMAIL:-security@jasato.com}
+    volumes:
+      - ./infra/deploy-hetzner/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      posture-console:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - edge_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null -T 2 http://127.0.0.1:8088/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  cloudflared:
+    image: cloudflare/cloudflared:2025.2.1
+    container_name: cra-cloudflared
+    profiles:
+      - cloudflare-tunnel
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN required for cloudflare-tunnel profile}
+    command: ["tunnel", "--no-autoupdate", "run"]
+    depends_on:
+      posture-console:
+        condition: service_healthy
+    networks:
+      - edge_net

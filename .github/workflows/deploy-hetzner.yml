@@ -1,0 +1,133 @@
+name: Deploy Production to Hetzner VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Signed release tag to deploy (e.g., v0.1.0)"
+        required: true
+        type: string
+      use_cloudflare_tunnel:
+        description: "Enable cloudflare-tunnel Compose profile instead of direct Caddy 80/443"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  verify-cosign-and-deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag format
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          if [[ ! "$RELEASE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)?$ ]]; then
+            echo "Invalid release_version format: $RELEASE_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+
+      - name: Verify Cosign OIDC signatures & CycloneDX SBOM attestations for all 5 images (Fail-Closed)
+        env:
+          GHCR_OWNER: ${{ github.repository_owner }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          CERT_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/reusable-cra-supply-chain.yml@refs/tags/${{ inputs.release_version }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for svc in mcp-server target-agent cra-correlator agentguard posture-console; do
+            IMG="ghcr.io/${GHCR_OWNER,,}/cra-shield-${svc}:${RELEASE_VERSION}"
+            echo "Verifying Cosign OIDC signature & CycloneDX SBOM attestation for ${IMG}..."
+            cosign verify \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              --certificate-identity "$CERT_IDENTITY" \
+              "$IMG" > /dev/null
+            cosign verify-attestation \
+              --type cyclonedx \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              --certificate-identity "$CERT_IDENTITY" \
+              "$IMG" > /dev/null
+          done
+
+      - name: Sync Compose/Caddy manifests and deploy verified release to Hetzner VPS
+        env:
+          HETZNER_HOST: ${{ secrets.HETZNER_HOST }}
+          HETZNER_SSH_USER: ${{ secrets.HETZNER_SSH_USER }}
+          HETZNER_SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+          HETZNER_SSH_KNOWN_HOSTS: ${{ secrets.HETZNER_SSH_KNOWN_HOSTS }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          USE_TUNNEL: ${{ inputs.use_cloudflare_tunnel }}
+        run: |
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$HETZNER_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 0600 "$HOME/.ssh/deploy_key"
+          printf '%s\n' "$HETZNER_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0644 "$HOME/.ssh/known_hosts"
+
+          SSH_OPTS=(-i "$HOME/.ssh/deploy_key" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts")
+          REMOTE="${HETZNER_SSH_USER}@${HETZNER_HOST}"
+          DEPLOY_DIR="/opt/cra-shield-agentguard"
+
+          ssh "${SSH_OPTS[@]}" "$REMOTE" "mkdir -p ${DEPLOY_DIR}/infra/deploy-hetzner"
+          scp "${SSH_OPTS[@]}" docker-compose.yml "${REMOTE}:${DEPLOY_DIR}/docker-compose.yml"
+          scp "${SSH_OPTS[@]}" infra/deploy-hetzner/docker-compose.prod.yml infra/deploy-hetzner/Caddyfile "${REMOTE}:${DEPLOY_DIR}/infra/deploy-hetzner/"
+
+          PROFILE_ARGS=""
+          if [[ "$USE_TUNNEL" == "true" ]]; then
+            PROFILE_ARGS="--profile cloudflare-tunnel"
+          fi
+
+          printf '%s' "$GHCR_READ_TOKEN" | ssh "${SSH_OPTS[@]}" "$REMOTE" \
+            "docker login ghcr.io -u '${GHCR_OWNER}' --password-stdin"
+
+          ssh "${SSH_OPTS[@]}" "$REMOTE" bash -s -- "$DEPLOY_DIR" "${GHCR_OWNER,,}" "$RELEASE_VERSION" "$PROFILE_ARGS" <<'REMOTE_EOF'
+          set -euo pipefail
+          DEPLOY_DIR="$1"
+          GHCR_OWNER_LC="$2"
+          IMAGE_TAG="$3"
+          PROFILE_ARGS="$4"
+
+          cd "$DEPLOY_DIR"
+          if [[ ! -f .env ]]; then
+            echo "Missing ${DEPLOY_DIR}/.env on Hetzner VPS" >&2
+            exit 1
+          fi
+          export GHCR_OWNER="$GHCR_OWNER_LC"
+          export IMAGE_TAG="$IMAGE_TAG"
+          # shellcheck disable=SC2086
+          docker compose --env-file .env \
+            -f docker-compose.yml \
+            -f infra/deploy-hetzner/docker-compose.prod.yml \
+            $PROFILE_ARGS pull
+          # shellcheck disable=SC2086
+          docker compose --env-file .env \
+            -f docker-compose.yml \
+            -f infra/deploy-hetzner/docker-compose.prod.yml \
+            $PROFILE_ARGS up -d --remove-orphans
+          REMOTE_EOF
+
+      - name: Post-deploy HTTPS health smoke test
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS --max-time 5 "https://cra-shield-agentguard.jasato.com/healthz" | grep -q '"status":"ok"'; then
+              echo "Production healthcheck passed on attempt ${attempt}."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Production healthcheck failed after 6 attempts." >&2
+          exit 1

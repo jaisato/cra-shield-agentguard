@@ -188,8 +188,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Validate Docker Compose configuration
-        run: docker compose --env-file .env.example config > /dev/null
+      - name: Validate Docker Compose configuration (local dev + Hetzner prod overlay)
+        run: |
+          docker compose --env-file .env.example config > /dev/null
+          docker compose --env-file .env.prod.example -f docker-compose.yml -f infra/deploy-hetzner/docker-compose.prod.yml config > /dev/null
+          bash -n infra/deploy-hetzner/bootstrap-vps.sh
+          shellcheck infra/deploy-hetzner/bootstrap-vps.sh
       - name: Build mcp-server Docker image
         run: docker build ./services/mcp-server
       - name: Build target-agent Docker image (hardened)
