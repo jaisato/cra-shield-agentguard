@@ -41,7 +41,14 @@ export function SupplyChainView({
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
 
+  const effectiveIncidentId = incidents.some((inc) => inc.incident_id === selectedIncidentId)
+    ? selectedIncidentId
+    : (incidents[0]?.incident_id ?? "");
+
   async function handleExport(incidentId: string): Promise<void> {
+    if (busy || readOnlyDemo) {
+      return;
+    }
     setActionError(null);
     setActionSuccess(null);
     setBusy(true);
@@ -57,10 +64,12 @@ export function SupplyChainView({
 
   async function handleTriageSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
+    if (busy || readOnlyDemo) {
+      return;
+    }
     setActionError(null);
     setActionSuccess(null);
-    const targetId = selectedIncidentId || incidents[0]?.incident_id || "";
-    if (!targetId) {
+    if (!effectiveIncidentId) {
       setActionError("No CRA incident selected for VEX triage.");
       return;
     }
@@ -74,12 +83,12 @@ export function SupplyChainView({
     setBusy(true);
     try {
       await onTriageVex({
-        incidentId: targetId,
+        incidentId: effectiveIncidentId,
         vexState,
         justification: effectiveJustification,
         detail,
       });
-      setActionSuccess(`Updated CycloneDX 1.6 VEX for ${targetId} (${vexState}).`);
+      setActionSuccess(`Updated CycloneDX 1.6 VEX for ${effectiveIncidentId} (${vexState}).`);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -98,12 +107,12 @@ export function SupplyChainView({
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Product</th>
-                  <th>Version</th>
-                  <th>Support Window</th>
-                  <th>Cosign Provenance</th>
-                  <th>SBOM PURLs</th>
-                  <th>Image Digest</th>
+                  <th scope="col">Product</th>
+                  <th scope="col">Version</th>
+                  <th scope="col">Support Window</th>
+                  <th scope="col">Cosign Provenance</th>
+                  <th scope="col">SBOM PURLs</th>
+                  <th scope="col">Image Digest</th>
                 </tr>
               </thead>
               <tbody>
@@ -156,12 +165,12 @@ export function SupplyChainView({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>CVE / EUVD</th>
-                    <th>Release</th>
-                    <th>Risk Tier</th>
-                    <th>PURL</th>
-                    <th>VEX State</th>
-                    <th>Actions</th>
+                    <th scope="col">CVE / EUVD</th>
+                    <th scope="col">Release</th>
+                    <th scope="col">Risk Tier</th>
+                    <th scope="col">PURL</th>
+                    <th scope="col">VEX State</th>
+                    <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -210,72 +219,72 @@ export function SupplyChainView({
               </table>
             </div>
 
-            <form className="triage-form" onSubmit={(e) => void handleTriageSubmit(e)}>
-              <div className="field">
-                <label htmlFor="triage-incident">Incident</label>
-                <select
-                  id="triage-incident"
-                  value={selectedIncidentId || incidents[0].incident_id}
-                  onChange={(e) => setSelectedIncidentId(e.target.value)}
-                >
-                  {incidents.map((inc) => (
-                    <option key={inc.incident_id} value={inc.incident_id}>
-                      {inc.cve_id} ({inc.product_name})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="triage-state">VEX State</label>
-                <select
-                  id="triage-state"
-                  value={vexState}
-                  onChange={(e) => setVexState(e.target.value as VexState)}
-                >
-                  {VEX_STATES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {vexState === "not_affected" && (
-                <div className="field">
-                  <label htmlFor="triage-justification">CycloneDX Justification</label>
-                  <select
-                    id="triage-justification"
-                    value={justification}
-                    onChange={(e) => setJustification(e.target.value as VexJustification | "")}
-                  >
-                    <option value="">-- Select justification --</option>
-                    {VEX_JUSTIFICATIONS.map((j) => (
-                      <option key={j} value={j}>
-                        {j}
-                      </option>
-                    ))}
-                  </select>
+            <form onSubmit={(e) => void handleTriageSubmit(e)}>
+              <fieldset className="triage-fieldset" disabled={busy || readOnlyDemo}>
+                <div className="triage-form">
+                  <div className="field">
+                    <label htmlFor="triage-incident">Incident</label>
+                    <select
+                      id="triage-incident"
+                      value={effectiveIncidentId}
+                      onChange={(e) => setSelectedIncidentId(e.target.value)}
+                    >
+                      {incidents.map((inc) => (
+                        <option key={inc.incident_id} value={inc.incident_id}>
+                          {inc.cve_id} ({inc.product_name})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="triage-state">VEX State</label>
+                    <select
+                      id="triage-state"
+                      value={vexState}
+                      onChange={(e) => setVexState(e.target.value as VexState)}
+                    >
+                      {VEX_STATES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {vexState === "not_affected" && (
+                    <div className="field">
+                      <label htmlFor="triage-justification">CycloneDX Justification</label>
+                      <select
+                        id="triage-justification"
+                        value={justification}
+                        onChange={(e) => setJustification(e.target.value as VexJustification | "")}
+                      >
+                        <option value="">-- Select justification --</option>
+                        {VEX_JUSTIFICATIONS.map((j) => (
+                          <option key={j} value={j}>
+                            {j}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div className="field">
+                    <label htmlFor="triage-detail">Audit Rationale</label>
+                    <input
+                      id="triage-detail"
+                      type="text"
+                      maxLength={2000}
+                      value={detail}
+                      onChange={(e) => setDetail(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <span className="muted">Apply Triage</span>
+                    <button id="triage-submit-btn" type="submit" className="btn btn-primary">
+                      Update CycloneDX VEX
+                    </button>
+                  </div>
                 </div>
-              )}
-              <div className="field">
-                <label htmlFor="triage-detail">Audit Rationale</label>
-                <input
-                  id="triage-detail"
-                  type="text"
-                  value={detail}
-                  onChange={(e) => setDetail(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <span className="muted">Apply Triage</span>
-                <button
-                  id="triage-submit-btn"
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={busy || readOnlyDemo}
-                >
-                  Update CycloneDX VEX
-                </button>
-              </div>
+              </fieldset>
             </form>
           </>
         )}

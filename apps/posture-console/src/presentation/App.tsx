@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
-import { buildDemoPostureSummary } from "../domain/demoFixtures";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ConsoleUseCases } from "../application/useCases";
 import type { DataSourceMode, PostureSummary } from "../domain/models";
-import type { ConsoleContainer } from "../infrastructure/container";
 import { Article14SlaView } from "./components/Article14SlaView";
 import { AttackSandboxView } from "./components/AttackSandboxView";
 import { SupplyChainView } from "./components/SupplyChainView";
 
 type ActiveTab = "supply-chain" | "article-14" | "sandbox";
 
+const TABS: readonly { readonly id: ActiveTab; readonly label: string }[] = [
+  { id: "supply-chain", label: "Supply-Chain & VEX" },
+  { id: "article-14", label: "CRA Article 14 SLAs" },
+  { id: "sandbox", label: "AgentGuard Attack Sandbox" },
+];
+
 interface AppProps {
-  readonly container: ConsoleContainer;
+  readonly container: ConsoleUseCases;
 }
 
 export function App({ container }: AppProps) {
@@ -20,28 +25,76 @@ export function App({ container }: AppProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState<string>("");
 
+  const requestIdRef = useRef<number>(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const tabRefs = useRef<Record<ActiveTab, HTMLButtonElement | null>>({
+    "supply-chain": null,
+    "article-14": null,
+    sandbox: null,
+  });
+
   const fetchLivePosture = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqId = ++requestIdRef.current;
+
     setLoading(true);
     setLoadError(null);
     try {
-      const data = await container.loadPosture.execute();
+      const data = await container.loadPosture.execute(controller.signal);
+      if (reqId !== requestIdRef.current) {
+        return;
+      }
       setPosture(data);
       setSourceMode("live");
     } catch (err: unknown) {
+      if (reqId !== requestIdRef.current) {
+        return;
+      }
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [container]);
 
   useEffect(() => {
     void fetchLivePosture();
+    return () => {
+      requestIdRef.current += 1;
+      abortRef.current?.abort();
+    };
   }, [fetchLivePosture]);
 
   function handleLoadDemoDataset(): void {
+    // Invalidate any in-flight live request so it cannot overwrite explicit Demo Mode
+    requestIdRef.current += 1;
+    abortRef.current?.abort();
+    setLoading(false);
     setLoadError(null);
-    setPosture(buildDemoPostureSummary());
+    setPosture(container.loadDemoPosture.execute());
     setSourceMode("demo");
+  }
+
+  function handleTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, idx: number): void {
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIdx = (idx + 1) % TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIdx = (idx - 1 + TABS.length) % TABS.length;
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = TABS.length - 1;
+    }
+    if (nextIdx !== null) {
+      event.preventDefault();
+      const target = TABS[nextIdx].id;
+      setActiveTab(target);
+      tabRefs.current[target]?.focus();
+    }
   }
 
   return (
@@ -60,6 +113,8 @@ export function App({ container }: AppProps) {
             <input
               id="correlator-api-key"
               type="password"
+              autoComplete="off"
+              spellCheck={false}
               placeholder="X-API-Key for VEX triage"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
@@ -82,7 +137,11 @@ export function App({ container }: AppProps) {
             <strong>Live Correlator API unavailable:</strong> {loadError}
           </div>
           <div className="banner-actions">
-            <button type="button" className="btn btn-primary" onClick={() => void fetchLivePosture()}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void fetchLivePosture()}
+            >
               Retry Live API
             </button>
             <button type="button" className="btn" onClick={handleLoadDemoDataset}>
@@ -123,46 +182,35 @@ export function App({ container }: AppProps) {
         </div>
       </section>
 
-      <nav className="tablist" role="tablist" aria-label="Posture Console Views">
-        <button
-          type="button"
-          role="tab"
-          id="tab-supply-chain"
-          aria-selected={activeTab === "supply-chain"}
-          aria-controls="panel-supply-chain"
-          className="tab-btn"
-          onClick={() => setActiveTab("supply-chain")}
-        >
-          Supply-Chain &amp; VEX
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="tab-article-14"
-          aria-selected={activeTab === "article-14"}
-          aria-controls="panel-article-14"
-          className="tab-btn"
-          onClick={() => setActiveTab("article-14")}
-        >
-          CRA Article 14 SLAs
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="tab-sandbox"
-          aria-selected={activeTab === "sandbox"}
-          aria-controls="panel-sandbox"
-          className="tab-btn"
-          onClick={() => setActiveTab("sandbox")}
-        >
-          AgentGuard Attack Sandbox
-        </button>
+      <nav aria-label="Posture Console Navigation">
+        <div className="tablist" role="tablist" aria-label="Posture Console Views">
+          {TABS.map((tab, idx) => (
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`tab-${tab.id}`}
+              aria-selected={activeTab === tab.id}
+              aria-controls={`panel-${tab.id}`}
+              tabIndex={activeTab === tab.id ? 0 : -1}
+              className="tab-btn"
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </nav>
 
       <main>
         {activeTab === "supply-chain" && (
           <div id="panel-supply-chain" role="tabpanel" aria-labelledby="tab-supply-chain">
             <SupplyChainView
+              key={sourceMode}
               releases={posture?.releases ?? []}
               incidents={posture?.incidents ?? []}
               readOnlyDemo={sourceMode === "demo"}

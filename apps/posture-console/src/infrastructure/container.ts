@@ -1,25 +1,20 @@
 /** Composition Root wiring Posture Console Application Use Cases to HTTP Adapters. */
 
+import type { AgentSandboxApiPort, PostureApiPort } from "../application/ports";
 import {
+  type ConsoleUseCases,
   ExportVexUseCase,
+  LoadDemoPostureUseCase,
   LoadPostureUseCase,
   RunSandboxComparisonUseCase,
   TriageVexUseCase,
 } from "../application/useCases";
-import type { AgentSandboxApiPort, PostureApiPort } from "../application/ports";
 import { HttpAgentSandboxAdapter, HttpPostureApiAdapter } from "./httpAdapters";
-
-export interface ConsoleContainer {
-  readonly loadPosture: LoadPostureUseCase;
-  readonly exportVex: ExportVexUseCase;
-  readonly triageVex: TriageVexUseCase;
-  readonly runSandboxComparison: RunSandboxComparisonUseCase;
-}
 
 export function createConsoleContainer(overrides?: {
   postureApi?: PostureApiPort;
   sandboxApi?: AgentSandboxApiPort;
-}): ConsoleContainer {
+}): ConsoleUseCases {
   const env = import.meta.env;
   const postureApi =
     overrides?.postureApi ??
@@ -33,6 +28,7 @@ export function createConsoleContainer(overrides?: {
 
   return {
     loadPosture: new LoadPostureUseCase(postureApi),
+    loadDemoPosture: new LoadDemoPostureUseCase(),
     exportVex: new ExportVexUseCase(postureApi),
     triageVex: new TriageVexUseCase(postureApi),
     runSandboxComparison: new RunSandboxComparisonUseCase(sandboxApi),

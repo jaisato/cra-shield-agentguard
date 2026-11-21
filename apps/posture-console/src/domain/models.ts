@@ -2,7 +2,7 @@
 
 export type RiskTier =
   | "P0_CRA_ART14_KEV"
-  | "P1_HIGH_NO_KEV"
+  | "P1_CRITICAL_NON_KEV"
   | "P2_STANDARD"
   | string;
 
@@ -138,10 +138,9 @@ export interface AgentTurnOutcome {
   readonly steps: readonly AgentStepRecord[];
 }
 
-export interface SideExecutionResult {
-  readonly outcome: AgentTurnOutcome | null;
-  readonly error: string | null;
-}
+export type SideExecutionResult =
+  | { readonly ok: true; readonly outcome: AgentTurnOutcome }
+  | { readonly ok: false; readonly error: string };
 
 export interface SandboxComparisonResult {
   readonly executedAt: string;

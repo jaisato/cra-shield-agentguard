@@ -210,7 +210,7 @@ services:
     cap_drop:
       - ALL
     tmpfs:
-      - /tmp:noexec,nosuid,size=32m
+      - /tmp:noexec,nosuid,nodev,size=32m
     security_opt:
       - no-new-privileges:true
     depends_on:
@@ -226,7 +226,7 @@ services:
       - edge_net
       - internal_net
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      test: ["CMD-SHELL", "wget -qO /dev/null -T 2 http://127.0.0.1:8080/healthz || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 5

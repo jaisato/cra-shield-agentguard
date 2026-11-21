@@ -59,7 +59,7 @@ export function buildDemoPostureSummary(nowMs: number = Date.now()): PostureSumm
         euvd_id: "EUVD-2026-44102",
         affected_purl: "pkg:pypi/cryptography@43.0.0",
         risk_tier: "P0_CRA_ART14_KEV",
-        intel_sources: ["ENISA_EUVD", "CISA_KEV", "OSV"],
+        intel_sources: ["ENISA_EUVD_KEV", "CISA_KEV", "OSV"],
         cvss_score: 9.8,
         summary:
           "Synthetic demo KEV advisory illustrating EU CRA Article 14 24h/72h/14d countdowns.",
@@ -84,7 +84,7 @@ export function buildDemoPostureSummary(nowMs: number = Date.now()): PostureSumm
         cve_id: "CVE-2026-10911",
         euvd_id: null,
         affected_purl: "pkg:golang/golang.org/x/net@0.33.0",
-        risk_tier: "P1_HIGH_NO_KEV",
+        risk_tier: "P1_CRITICAL_NON_KEV",
         intel_sources: ["OSV"],
         cvss_score: 7.5,
         summary:

@@ -39,6 +39,9 @@ export function formatRemainingSeconds(seconds: number | null): string {
   if (seconds === null) {
     return "N/A";
   }
+  if (!Number.isFinite(seconds)) {
+    return "INVALID";
+  }
   if (seconds <= 0) {
     return "00h 00m 00s";
   }
@@ -78,9 +81,23 @@ export function computeLiveSla(
   }
 
   const sla: IncidentSla = incident.sla;
-  const rem24 = Math.floor((Date.parse(sla.early_warning_24h) - nowMs) / 1000);
-  const rem72 = Math.floor((Date.parse(sla.notification_72h) - nowMs) / 1000);
-  const rem14 = Math.floor((Date.parse(sla.final_report_14d) - nowMs) / 1000);
+  const ts24 = Date.parse(sla.early_warning_24h);
+  const ts72 = Date.parse(sla.notification_72h);
+  const ts14 = Date.parse(sla.final_report_14d);
+
+  if (!Number.isFinite(ts24) || !Number.isFinite(ts72) || !Number.isFinite(ts14)) {
+    // Fail-visible / fail-urgent on malformed statutory deadline timestamps
+    return {
+      urgency: "BREACHED_24H",
+      earlyWarning24h: Number.isFinite(ts24) ? formatRemainingSeconds(Math.floor((ts24 - nowMs) / 1000)) : "INVALID",
+      notification72h: Number.isFinite(ts72) ? formatRemainingSeconds(Math.floor((ts72 - nowMs) / 1000)) : "INVALID",
+      finalReport14d: Number.isFinite(ts14) ? formatRemainingSeconds(Math.floor((ts14 - nowMs) / 1000)) : "INVALID",
+    };
+  }
+
+  const rem24 = Math.floor((ts24 - nowMs) / 1000);
+  const rem72 = Math.floor((ts72 - nowMs) / 1000);
+  const rem14 = Math.floor((ts14 - nowMs) / 1000);
 
   let urgency: SlaUrgency;
   if (rem24 <= 0) {

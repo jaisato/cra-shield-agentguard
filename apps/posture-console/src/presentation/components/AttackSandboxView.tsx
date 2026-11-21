@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type {
   SandboxAgentId,
   SandboxComparisonResult,
@@ -30,7 +30,7 @@ function SideResultCard({
       ? "result-card result-card-baseline"
       : "result-card result-card-hardened";
 
-  if (result.error) {
+  if (!result.ok) {
     return (
       <div className={cardClass}>
         <h3>{title}</h3>
@@ -41,7 +41,7 @@ function SideResultCard({
     );
   }
 
-  const out = result.outcome!;
+  const out = result.outcome;
   const meta = getOwaspMetadata(out.blocked_owasp_code);
 
   return (
@@ -75,6 +75,7 @@ export function AttackSandboxView({ onRunComparison }: AttackSandboxViewProps) {
   const [running, setRunning] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [comparison, setComparison] = useState<SandboxComparisonResult | null>(null);
+  const runIdRef = useRef<number>(0);
 
   function applyPreset(preset: SandboxPreset): void {
     setSelectedPresetId(preset.id);
@@ -85,15 +86,27 @@ export function AttackSandboxView({ onRunComparison }: AttackSandboxViewProps) {
 
   async function handleRun(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
+    if (running) {
+      return;
+    }
+    const runId = ++runIdRef.current;
     setError(null);
     setRunning(true);
     try {
       const res = await onRunComparison({ prompt, userRole, agentId });
+      if (runId !== runIdRef.current) {
+        return;
+      }
       setComparison(res);
     } catch (err: unknown) {
+      if (runId !== runIdRef.current) {
+        return;
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setRunning(false);
+      if (runId === runIdRef.current) {
+        setRunning(false);
+      }
     }
   }
 
@@ -110,6 +123,7 @@ export function AttackSandboxView({ onRunComparison }: AttackSandboxViewProps) {
           <button
             key={preset.id}
             type="button"
+            aria-pressed={selectedPresetId === preset.id}
             className={
               selectedPresetId === preset.id ? "preset-btn preset-btn-active" : "preset-btn"
             }
@@ -129,7 +143,10 @@ export function AttackSandboxView({ onRunComparison }: AttackSandboxViewProps) {
             <select
               id="sandbox-role"
               value={userRole}
-              onChange={(e) => setUserRole(e.target.value as SandboxRole)}
+              onChange={(e) => {
+                setSelectedPresetId("");
+                setUserRole(e.target.value as SandboxRole);
+              }}
             >
               <option value="viewer">viewer</option>
               <option value="analyst">analyst</option>
@@ -142,7 +159,10 @@ export function AttackSandboxView({ onRunComparison }: AttackSandboxViewProps) {
             <select
               id="sandbox-agent"
               value={agentId}
-              onChange={(e) => setAgentId(e.target.value as SandboxAgentId)}
+              onChange={(e) => {
+                setSelectedPresetId("");
+                setAgentId(e.target.value as SandboxAgentId);
+              }}
             >
               <option value="compliance-assistant">compliance-assistant</option>
               <option value="audit-automation-agent">audit-automation-agent</option>
@@ -155,8 +175,12 @@ export function AttackSandboxView({ onRunComparison }: AttackSandboxViewProps) {
           <textarea
             id="sandbox-prompt"
             rows={3}
+            maxLength={4000}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(e) => {
+              setSelectedPresetId("");
+              setPrompt(e.target.value);
+            }}
           />
         </div>
 

@@ -12,14 +12,15 @@ import type {
 } from "../domain/models";
 
 export interface PostureApiPort {
-  fetchPosture(): Promise<PostureSummary>;
-  exportVex(incidentId: string): Promise<Record<string, unknown>>;
+  fetchPosture(signal?: AbortSignal): Promise<PostureSummary>;
+  exportVex(incidentId: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
   triageVex(params: {
     incidentId: string;
     vexState: VexState;
     justification: VexJustification | null;
     detail: string;
     apiKey?: string;
+    signal?: AbortSignal;
   }): Promise<VexTriageResult>;
 }
 
@@ -28,6 +29,7 @@ export interface AgentSandboxApiPort {
     role: SandboxRole;
     agentId: SandboxAgentId;
     subject: string;
+    signal?: AbortSignal;
   }): Promise<DevTokenPair>;
   executeTurn(params: {
     prompt: string;
@@ -37,5 +39,6 @@ export interface AgentSandboxApiPort {
     agentId: SandboxAgentId;
     userToken?: string;
     agentToken?: string;
+    signal?: AbortSignal;
   }): Promise<AgentTurnOutcome>;
 }

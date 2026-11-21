@@ -394,6 +394,12 @@ textarea:focus-visible {
   font-size: 0.85rem;
 }
 
+.triage-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
 .triage-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

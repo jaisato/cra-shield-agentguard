@@ -11,10 +11,11 @@ RUN npm run build
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
 
 USER 101
-COPY --chown=101:101 nginx.conf /etc/nginx/nginx.conf
-COPY --from=builder --chown=101:101 /build/dist /usr/share/nginx/html
+COPY --chown=0:101 nginx.conf /etc/nginx/nginx.conf
+COPY --chown=0:101 security-headers.conf /etc/nginx/security-headers.conf
+COPY --from=builder --chown=0:101 /build/dist /usr/share/nginx/html
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+  CMD wget -qO /dev/null -T 2 http://127.0.0.1:8080/healthz || exit 1

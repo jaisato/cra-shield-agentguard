@@ -13,6 +13,37 @@ import type {
 } from "../domain/models";
 
 type FetchFn = typeof fetch;
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(
+  fetchFn: FetchFn,
+  input: string,
+  init: RequestInit,
+  callerSignal?: AbortSignal,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("Request timed out")), timeoutMs);
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+  try {
+    return await fetchFn(input, {
+      ...init,
+      cache: "no-store",
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  }
+}
 
 async function parseErrorDetail(resp: Response): Promise<string> {
   try {
@@ -50,23 +81,27 @@ export class HttpPostureApiAdapter implements PostureApiPort {
     this.fetchFn = fetchFn;
   }
 
-  async fetchPosture(): Promise<PostureSummary> {
-    const resp = await this.fetchFn(`${this.baseUrl}/v1/posture`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
+  async fetchPosture(signal?: AbortSignal): Promise<PostureSummary> {
+    const resp = await fetchWithTimeout(
+      this.fetchFn,
+      `${this.baseUrl}/v1/posture`,
+      { method: "GET", headers: { Accept: "application/json" } },
+      signal,
+    );
     if (!resp.ok) {
       throw new Error(`Posture API failed: ${await parseErrorDetail(resp)}`);
     }
     return (await resp.json()) as PostureSummary;
   }
 
-  async exportVex(incidentId: string): Promise<Record<string, unknown>> {
+  async exportVex(incidentId: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const encoded = encodeURIComponent(incidentId);
-    const resp = await this.fetchFn(`${this.baseUrl}/v1/incidents/${encoded}/vex`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
+    const resp = await fetchWithTimeout(
+      this.fetchFn,
+      `${this.baseUrl}/v1/incidents/${encoded}/vex`,
+      { method: "GET", headers: { Accept: "application/json" } },
+      signal,
+    );
     if (!resp.ok) {
       throw new Error(`VEX export failed: ${await parseErrorDetail(resp)}`);
     }
@@ -79,6 +114,7 @@ export class HttpPostureApiAdapter implements PostureApiPort {
     justification: VexJustification | null;
     detail: string;
     apiKey?: string;
+    signal?: AbortSignal;
   }): Promise<VexTriageResult> {
     const encoded = encodeURIComponent(params.incidentId);
     const headers: Record<string, string> = {
@@ -88,15 +124,20 @@ export class HttpPostureApiAdapter implements PostureApiPort {
     if (params.apiKey && params.apiKey.trim().length > 0) {
       headers["X-API-Key"] = params.apiKey.trim();
     }
-    const resp = await this.fetchFn(`${this.baseUrl}/v1/incidents/${encoded}/vex`, {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({
-        vex_state: params.vexState,
-        justification: params.justification,
-        detail: params.detail,
-      }),
-    });
+    const resp = await fetchWithTimeout(
+      this.fetchFn,
+      `${this.baseUrl}/v1/incidents/${encoded}/vex`,
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          vex_state: params.vexState,
+          justification: params.justification,
+          detail: params.detail,
+        }),
+      },
+      params.signal,
+    );
     if (!resp.ok) {
       throw new Error(`VEX triage failed: ${await parseErrorDetail(resp)}`);
     }
@@ -123,17 +164,23 @@ export class HttpAgentSandboxAdapter implements AgentSandboxApiPort {
     role: SandboxRole;
     agentId: SandboxAgentId;
     subject: string;
+    signal?: AbortSignal;
   }): Promise<DevTokenPair> {
-    const resp = await this.fetchFn(`${this.guardBaseUrl}/v1/tokens/issue`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        subject: params.subject,
-        role: params.role,
-        agent_id: params.agentId,
-        ttl_seconds: 900,
-      }),
-    });
+    const resp = await fetchWithTimeout(
+      this.fetchFn,
+      `${this.guardBaseUrl}/v1/tokens/issue`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          subject: params.subject,
+          role: params.role,
+          agent_id: params.agentId,
+          ttl_seconds: 900,
+        }),
+      },
+      params.signal,
+    );
     if (!resp.ok) {
       throw new Error(`Token issuer failed: ${await parseErrorDetail(resp)}`);
     }
@@ -148,6 +195,7 @@ export class HttpAgentSandboxAdapter implements AgentSandboxApiPort {
     agentId: SandboxAgentId;
     userToken?: string;
     agentToken?: string;
+    signal?: AbortSignal;
   }): Promise<AgentTurnOutcome> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -161,17 +209,22 @@ export class HttpAgentSandboxAdapter implements AgentSandboxApiPort {
         headers["X-Agent-Identity"] = params.agentToken;
       }
     }
-    const resp = await this.fetchFn(`${this.agentBaseUrl}/v1/agent/turn`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        prompt: params.prompt,
-        session_id: params.sessionId,
-        mode: params.mode,
-        user_role: params.userRole,
-        agent_id: params.agentId,
-      }),
-    });
+    const resp = await fetchWithTimeout(
+      this.fetchFn,
+      `${this.agentBaseUrl}/v1/agent/turn`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          prompt: params.prompt,
+          session_id: params.sessionId,
+          mode: params.mode,
+          user_role: params.userRole,
+          agent_id: params.agentId,
+        }),
+      },
+      params.signal,
+    );
     if (!resp.ok) {
       throw new Error(`Agent turn (${params.mode}) failed: ${await parseErrorDetail(resp)}`);
     }

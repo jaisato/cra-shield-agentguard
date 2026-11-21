@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ExportVexUseCase,
+  LoadDemoPostureUseCase,
   LoadPostureUseCase,
   RunSandboxComparisonUseCase,
   TriageVexUseCase,
@@ -61,6 +62,7 @@ describe("Application Use Cases", () => {
 
     const loadUC = new LoadPostureUseCase(postureApi);
     expect(await loadUC.execute()).toEqual(demo);
+    expect(new LoadDemoPostureUseCase().execute(0).active_release_count).toBe(2);
 
     const exportUC = new ExportVexUseCase(postureApi);
     await expect(exportUC.execute("   ")).rejects.toThrow("Incident ID is required");
@@ -72,6 +74,14 @@ describe("Application Use Cases", () => {
     const triageUC = new TriageVexUseCase(postureApi);
     await expect(
       triageUC.execute({
+        incidentId: "   ",
+        vexState: "resolved",
+        justification: null,
+        detail: "missing id",
+      }),
+    ).rejects.toThrow("Incident ID is required");
+    await expect(
+      triageUC.execute({
         incidentId: "INC-1",
         vexState: "not_affected",
         justification: null,
@@ -79,7 +89,7 @@ describe("Application Use Cases", () => {
       }),
     ).rejects.toThrow("requires an explicit justification");
     const triaged = await triageUC.execute({
-      incidentId: "INC-1",
+      incidentId: " INC-1 ",
       vexState: "not_affected",
       justification: "code_not_reachable",
       detail: "verified",
@@ -103,15 +113,17 @@ describe("Application Use Cases", () => {
       nowIso: "2026-11-21T00:00:00Z",
       sessionPrefix: "test-s",
     });
-    expect(comparison.baseline.outcome?.blocked).toBe(false);
-    expect(comparison.hardened.outcome?.blocked).toBe(true);
-    expect(comparison.baseline.error).toBeNull();
-    expect(comparison.hardened.error).toBeNull();
+    expect(comparison.baseline.ok).toBe(true);
+    expect(comparison.hardened.ok).toBe(true);
+    if (comparison.baseline.ok && comparison.hardened.ok) {
+      expect(comparison.baseline.outcome.blocked).toBe(false);
+      expect(comparison.hardened.outcome.blocked).toBe(true);
+    }
   });
 
-  it("isolates per-side failures when baseline or token issuer errors", async () => {
+  it("isolates per-side failures and normalizes empty error strings safely", async () => {
     const sandboxApi = {
-      issueDevTokens: vi.fn().mockRejectedValue("dev token issuer disabled"),
+      issueDevTokens: vi.fn().mockRejectedValue(""),
       executeTurn: vi.fn().mockRejectedValue(new Error("Baseline disabled in production")),
     };
     const res = await new RunSandboxComparisonUseCase(sandboxApi).execute({
@@ -119,15 +131,13 @@ describe("Application Use Cases", () => {
       userRole: "analyst",
       agentId: "compliance-assistant",
     });
-    expect(res.baseline.outcome).toBeNull();
-    expect(res.baseline.error).toBe("Baseline disabled in production");
-    expect(res.hardened.outcome).toBeNull();
-    expect(res.hardened.error).toBe("dev token issuer disabled");
+    expect(res.baseline).toEqual({ ok: false, error: "Baseline disabled in production" });
+    expect(res.hardened).toEqual({ ok: false, error: "Unknown execution error" });
   });
 });
 
 describe("Infrastructure HTTP Adapters & Container", () => {
-  it("HttpPostureApiAdapter handles success, API key header, and all error payload shapes", async () => {
+  it("HttpPostureApiAdapter enforces cache: no-store, AbortSignal forwarding, and parses errors", async () => {
     const demo = buildDemoPostureSummary();
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -143,12 +153,17 @@ describe("Infrastructure HTTP Adapters & Container", () => {
           vex_document: {},
         }),
       )
-      .mockResolvedValueOnce(new Response("plain text failure", { status: 500, statusText: "Err" }));
+      .mockResolvedValueOnce(new Response("plain text failure", { status: 500, statusText: "Err" }))
+      .mockResolvedValueOnce(jsonResponse(demo));
 
     const adapter = new HttpPostureApiAdapter("/api/correlator/", fetchMock);
-    expect(await adapter.fetchPosture()).toEqual(demo);
+    const ac = new AbortController();
+    expect(await adapter.fetchPosture(ac.signal)).toEqual(demo);
+    expect(fetchMock.mock.calls[0][1]?.cache).toBe("no-store");
+    expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+
     await expect(adapter.fetchPosture()).rejects.toThrow("db offline");
-    expect(await adapter.exportVex("INC/1")).toEqual({ bomFormat: "CycloneDX" });
+    expect(await adapter.exportVex("INC-1")).toEqual({ bomFormat: "CycloneDX" });
     await expect(adapter.exportVex("INC-2")).rejects.toThrow("not found");
 
     await adapter.triageVex({
@@ -160,6 +175,7 @@ describe("Infrastructure HTTP Adapters & Container", () => {
     });
     const triageInit = fetchMock.mock.calls[4][1];
     expect((triageInit?.headers as Record<string, string>)["X-API-Key"]).toBe("my-key");
+    expect(triageInit?.cache).toBe("no-store");
 
     await expect(
       adapter.triageVex({
@@ -169,6 +185,25 @@ describe("Infrastructure HTTP Adapters & Container", () => {
         detail: "patched",
       }),
     ).rejects.toThrow("HTTP 500 Err");
+
+    // Pre-aborted caller signal propagates aborted state
+    const abortedController = new AbortController();
+    abortedController.abort(new Error("cancelled"));
+    await adapter.fetchPosture(abortedController.signal);
+    expect(fetchMock.mock.calls[6][1]?.signal?.aborted).toBe(true);
+
+    // Mid-flight caller abort triggers onCallerAbort listener
+    const liveAbort = new AbortController();
+    const slowFetch = vi.fn<typeof fetch>().mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted mid-flight")));
+        }),
+    );
+    const slowAdapter = new HttpPostureApiAdapter("/api/correlator", slowFetch);
+    const pending = slowAdapter.fetchPosture(liveAbort.signal);
+    liveAbort.abort(new Error("user cancelled"));
+    await expect(pending).rejects.toThrow("aborted mid-flight");
   });
 
   it("HttpAgentSandboxAdapter sends dual JWTs only in hardened mode and parses structured errors", async () => {
@@ -198,6 +233,8 @@ describe("Infrastructure HTTP Adapters & Container", () => {
       subject: "s@test",
     });
     expect(issued.user_token).toBe("u1");
+    expect(fetchMock.mock.calls[0][1]?.cache).toBe("no-store");
+
     await expect(
       adapter.issueDevTokens({ role: "analyst", agentId: "compliance-assistant", subject: "x" }),
     ).rejects.toThrow("unknown role");
@@ -252,6 +289,7 @@ describe("Infrastructure HTTP Adapters & Container", () => {
   it("wires default production/proxy adapters via createConsoleContainer", () => {
     const container = createConsoleContainer();
     expect(container.loadPosture).toBeInstanceOf(LoadPostureUseCase);
+    expect(container.loadDemoPosture).toBeInstanceOf(LoadDemoPostureUseCase);
     expect(container.exportVex).toBeInstanceOf(ExportVexUseCase);
     expect(container.triageVex).toBeInstanceOf(TriageVexUseCase);
     expect(container.runSandboxComparison).toBeInstanceOf(RunSandboxComparisonUseCase);
