@@ -1,0 +1,24 @@
+# Negative admission fixture: container-level securityContext override bypass attempt (rejected by Kyverno 03)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: fixture-bad-container-override
+  namespace: cra-shield
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: bypass-attempt
+      image: ghcr.io/jaisato/cra-shield-target-agent:v0.1.0@sha256:3333333333333333333333333333333333333333333333333333333333333333
+      securityContext:
+        runAsNonRoot: false
+        runAsUser: 0
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+          add: ["NET_BIND_SERVICE"]

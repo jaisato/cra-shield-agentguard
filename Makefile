@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: help dev down logs compose-config test test-contracts test-mcp-server test-target-agent test-cra-cli test-cra-correlator test-agentguard lint coverage
+.PHONY: help dev down logs compose-config test test-contracts test-mcp-server test-target-agent test-cra-cli test-cra-correlator test-agentguard test-k8s-security lint coverage
 
 help: ## Display available development and verification commands
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
@@ -34,14 +34,18 @@ test-cra-correlator: ## Run cra-correlator EUVD/OSV/KEV/VEX tests (>=95% coverag
 test-agentguard: ## Run Go AgentGuard PEP race tests & >=95% coverage gate
 	cd services/agentguard && go test -race -coverprofile=coverage.out ./internal/... && total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%","",$$3); print $$3}') && echo "AgentGuard coverage: $${total}%" && awk -v c="$$total" 'BEGIN { exit (c + 0 >= 95.0 ? 0 : 1) }'
 
+test-k8s-security: ## Run Kubernetes Restricted PSS, Kyverno & Falco eBPF verification suite (>=95% coverage)
+	cd tests/k8s_security && uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=95
+
 lint: ## Run linters across active services and contract suites
 	cd tests/contracts && uv run ruff check src tests
+	cd tests/k8s_security && uv run ruff check src tests
 	cd services/mcp-server && uv run ruff check src tests
 	cd services/target-agent && uv run ruff check src tests
 	cd tools/cra-evidence-cli && uv run ruff check src tests
 	cd services/cra-correlator && uv run ruff check src tests
 	cd services/agentguard && go vet ./...
 
-test: test-contracts test-mcp-server test-target-agent test-cra-cli test-cra-correlator test-agentguard ## Run all service test suites with >=95% coverage gates
+test: test-contracts test-mcp-server test-target-agent test-cra-cli test-cra-correlator test-agentguard test-k8s-security ## Run all service test suites with >=95% coverage gates
 
 coverage: test ## Verify >=95% coverage threshold across the entire repository

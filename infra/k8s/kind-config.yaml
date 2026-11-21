@@ -1,0 +1,20 @@
+# Local kind Kubernetes Cluster Configuration (Pod Security Restricted + eBPF Ready)
+# Note: Native NetworkPolicy enforcement requires kind >= v0.24 (kindnet with NetworkPolicy support);
+# on older kind releases set networking.disableDefaultCNI: true and install Calico or Cilium.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: cra-shield-local
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            node-labels: "ingress-ready=true"
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 18080
+        protocol: TCP
+  - role: worker
+  - role: worker

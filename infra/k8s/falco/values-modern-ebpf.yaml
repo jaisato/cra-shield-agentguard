@@ -1,0 +1,29 @@
+# Falco Helm Chart Values — Modern CO-RE eBPF Driver (Linux Kernel >= 5.8, no kernel module)
+driver:
+  enabled: true
+  kind: modern_ebpf
+
+collectors:
+  kubernetes:
+    enabled: true
+  containerd:
+    enabled: true
+
+falco:
+  json_output: true
+  json_include_output_property: true
+  json_include_tags_property: true
+  log_stderr: true
+  log_level: info
+  # Informational priority ensures falco.metrics.output_rule snapshots are emitted cleanly
+  priority: informational
+  metrics:
+    enabled: true
+    interval: 1m
+    output_rule: true
+    rules_counters_enabled: true
+
+falcosidekick:
+  enabled: false
+
+tty: false

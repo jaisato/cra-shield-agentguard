@@ -1,0 +1,124 @@
+# Production-Tuned Falco eBPF Rules for CRA-Shield & AgentGuard (After Tuning Benchmark)
+# - Scoped strictly to k8s.ns.name = cra-shield (using pod labels in bracket notation)
+# - Matches BOTH fs.path.name (successful exit events) AND evt.arg.name / evt.arg.path /
+#   evt.arg.oldpath / evt.arg.newpath (populated on EROFS / EACCES failed exit events where
+#   fs.path.name evaluates to <NA> in libsinsp!)
+# - Covers distroless AgentGuard binary integrity, LOLBins/inline Python, Debian /run SA symlinks,
+#   and RFC1918 lateral movement + EPERM-blocked connects from zero-egress mcp-server pods.
+
+- list: cra_interactive_shells_and_lolbins
+  items: [sh, bash, dash, ash, zsh, csh, ksh, curl, wget, nc, ncat, socat, busybox, perl]
+
+- list: cra_sensitive_credential_paths
+  items:
+    - /etc/shadow
+    - /etc/gshadow
+    - /var/run/secrets/kubernetes.io/serviceaccount/token
+    - /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    - /var/run/secrets/kubernetes.io/serviceaccount/namespace
+    - /run/secrets/kubernetes.io/serviceaccount/token
+    - /run/secrets/kubernetes.io/serviceaccount/ca.crt
+    - /run/secrets/kubernetes.io/serviceaccount/namespace
+
+- list: cra_sensitive_token_prefixes
+  items: [/var/run/secrets/tokens, /run/secrets/tokens]
+
+- list: cra_immutable_app_prefixes
+  items: [/app/, /etc/, /usr/local/, /bin/, /usr/bin/, /sbin/, /usr/sbin/, /lib/, /usr/lib/]
+
+- macro: cra_shield_workload
+  condition: container.id != host and k8s.ns.name = cra-shield
+
+- macro: cra_read_attempt
+  condition: evt.type in (open, openat, openat2) and evt.dir=< and evt.is_open_read=true
+
+- macro: cra_write_or_tamper_intent
+  condition: >-
+    (evt.type in (open, openat, openat2) and evt.dir=< and evt.is_open_write=true)
+    or (evt.type in (unlink, unlinkat, rename, renameat, renameat2, chmod, fchmodat) and evt.dir=<)
+
+- macro: cra_any_non_loopback_connect
+  condition: >-
+    evt.type in (connect, sendto, sendmsg)
+    and evt.dir=<
+    and fd.type in (ipv4, ipv6)
+    and fd.sip != "127.0.0.1"
+    and fd.sip != "::1"
+    and fd.sip != "0.0.0.0"
+
+- rule: CRA-Shield Unexpected Shell or LOLBin Spawn in Hardened Workload
+  desc: Detects interactive shells, network LOLBins, or inline Python (-c) execution in cra-shield pods.
+  condition: >-
+    spawned_process
+    and cra_shield_workload
+    and (
+      proc.name in (cra_interactive_shells_and_lolbins)
+      or (proc.name in (python, python3) and proc.args icontains "-c")
+    )
+  output: >-
+    CRITICAL shell or LOLBin spawned in CRA-Shield pod
+    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name user=%user.name proc=%proc.name cmd=%proc.cmdline)
+  priority: CRITICAL
+  tags: [cra-shield, mitre_execution, container_escape, owasp_llm03]
+
+- rule: CRA-Shield Distroless AgentGuard Unexpected Binary Execution
+  desc: Fires if ANY binary other than /app/agentguard executes inside the distroless agentguard pod.
+  condition: >-
+    spawned_process
+    and cra_shield_workload
+    and k8s.pod.label["app.kubernetes.io/name"] = agentguard
+    and proc.exepath != /app/agentguard
+  output: >-
+    CRITICAL unexpected binary executed in distroless agentguard pod
+    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name exe=%proc.exepath cmd=%proc.cmdline)
+  priority: CRITICAL
+  tags: [cra-shield, distroless, mitre_execution, integrity]
+
+- rule: CRA-Shield Sensitive Credential or SA Token Access Attempt
+  desc: Detects read attempts (including EACCES-blocked probes via evt.arg.name) against /etc/shadow, K8s SA/projected tokens (/var/run and /run), or /proc environ/mem.
+  condition: >-
+    cra_read_attempt
+    and cra_shield_workload
+    and (
+      fs.path.name in (cra_sensitive_credential_paths)
+      or evt.arg.name in (cra_sensitive_credential_paths)
+      or fs.path.name pmatch (cra_sensitive_token_prefixes)
+      or evt.arg.name pmatch (cra_sensitive_token_prefixes)
+      or (fs.path.name startswith /proc/ and (fs.path.name endswith /environ or fs.path.name endswith /mem))
+      or (evt.arg.name startswith /proc/ and (evt.arg.name endswith /environ or evt.arg.name endswith /mem))
+    )
+  output: >-
+    CRITICAL sensitive credential probe in CRA-Shield pod
+    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name proc=%proc.name path=%fs.path.name arg=%evt.arg.name res=%evt.res)
+  priority: CRITICAL
+  tags: [cra-shield, mitre_credential_access, owasp_asi03]
+
+- rule: CRA-Shield Unauthorized Network Egress or Lateral Movement from MCP Server
+  desc: Detects ANY non-loopback IPv4/IPv6 egress attempt (including RFC1918 lateral movement and EPERM-blocked connects) from any container in an mcp-server pod.
+  condition: >-
+    cra_any_non_loopback_connect
+    and cra_shield_workload
+    and k8s.pod.label["app.kubernetes.io/name"] = mcp-server
+  output: >-
+    CRITICAL zero-egress violation by mcp-server pod
+    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name proc=%proc.name conn=%fd.name res=%evt.res)
+  priority: CRITICAL
+  tags: [cra-shield, mitre_exfiltration, zero_egress, owasp_llm02]
+
+- rule: CRA-Shield Runtime Binary or Policy Tampering Attempt
+  desc: Detects write, unlink, rename, or chmod attempts (including EROFS-blocked attempts via evt.arg.name/evt.arg.path/evt.arg.oldpath/evt.arg.newpath) targeting immutable paths.
+  condition: >-
+    cra_write_or_tamper_intent
+    and cra_shield_workload
+    and (
+      fs.path.name pmatch (cra_immutable_app_prefixes)
+      or evt.arg.name pmatch (cra_immutable_app_prefixes)
+      or evt.arg.path pmatch (cra_immutable_app_prefixes)
+      or evt.arg.oldpath pmatch (cra_immutable_app_prefixes)
+      or evt.arg.newpath pmatch (cra_immutable_app_prefixes)
+    )
+  output: >-
+    CRITICAL runtime binary or policy tamper attempt in CRA-Shield pod
+    (ns=%k8s.ns.name pod=%k8s.pod.name container=%container.name proc=%proc.name path=%fs.path.name arg_name=%evt.arg.name arg_path=%evt.arg.path res=%evt.res)
+  priority: CRITICAL
+  tags: [cra-shield, mitre_persistence, integrity, cra_supply_chain]

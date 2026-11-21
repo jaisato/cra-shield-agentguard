@@ -1,0 +1,412 @@
+# Hardened Kubernetes Deployments & Services (PSS Restricted + Immutable OCI Digests)
+# Note: Release CI updates the pinned @sha256 digests from Sigstore-verified GHCR artifacts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-server
+  namespace: cra-shield
+  labels:
+    app.kubernetes.io/name: mcp-server
+    app.kubernetes.io/part-of: cra-shield-agentguard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mcp-server
+        app.kubernetes.io/part-of: cra-shield-agentguard
+    spec:
+      serviceAccountName: sa-mcp-server
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp-server
+          image: ghcr.io/jaisato/cra-shield-mcp-server:v0.1.0@sha256:1111111111111111111111111111111111111111111111111111111111111111
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8001
+          env:
+            - name: MCP_SERVER_PORT
+              value: "8001"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            privileged: false
+            procMount: Default
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+              ephemeral-storage: 32Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 64Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-server
+  namespace: cra-shield
+spec:
+  selector:
+    app.kubernetes.io/name: mcp-server
+  ports:
+    - name: http
+      port: 8001
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentguard
+  namespace: cra-shield
+  labels:
+    app.kubernetes.io/name: agentguard
+    app.kubernetes.io/part-of: cra-shield-agentguard
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agentguard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agentguard
+        app.kubernetes.io/part-of: cra-shield-agentguard
+    spec:
+      serviceAccountName: sa-agentguard
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agentguard
+          image: ghcr.io/jaisato/cra-shield-agentguard:v0.1.0@sha256:2222222222222222222222222222222222222222222222222222222222222222
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: APP_ENV
+              value: "production"
+            - name: AGENTGUARD_PORT
+              value: "8080"
+            - name: AGENTGUARD_POLICY_PATH
+              value: "/app/policies/default-policy.yaml"
+            - name: AGENTGUARD_ALLOW_DEV_TOKEN_ISSUER
+              value: "false"
+            - name: MCP_UPSTREAM_URL
+              value: "http://mcp-server:8001/mcp"
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agentguard-signing-keys
+                  key: redis_url
+            - name: AGENTGUARD_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: agentguard-signing-keys
+                  key: jwt_secret
+            - name: AGENTGUARD_AGENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: agentguard-signing-keys
+                  key: agent_secret
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            privileged: false
+            procMount: Default
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 16Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+              ephemeral-storage: 32Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentguard
+  namespace: cra-shield
+spec:
+  selector:
+    app.kubernetes.io/name: agentguard
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: target-agent
+  namespace: cra-shield
+  labels:
+    app.kubernetes.io/name: target-agent
+    app.kubernetes.io/part-of: cra-shield-agentguard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: target-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: target-agent
+        app.kubernetes.io/part-of: cra-shield-agentguard
+    spec:
+      serviceAccountName: sa-target-agent
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: target-agent
+          image: ghcr.io/jaisato/cra-shield-target-agent:v0.1.0@sha256:3333333333333333333333333333333333333333333333333333333333333333
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8002
+          env:
+            - name: APP_ENV
+              value: "production"
+            - name: AGENT_MODE
+              value: "hardened"
+            - name: ALLOW_BASELINE_MODE
+              value: "false"
+            - name: AGENTGUARD_BASE_URL
+              value: "http://agentguard:8080"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            privileged: false
+            procMount: Default
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+              ephemeral-storage: 32Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 64Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: target-agent
+  namespace: cra-shield
+spec:
+  selector:
+    app.kubernetes.io/name: target-agent
+  ports:
+    - name: http
+      port: 8002
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cra-correlator
+  namespace: cra-shield
+  labels:
+    app.kubernetes.io/name: cra-correlator
+    app.kubernetes.io/part-of: cra-shield-agentguard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cra-correlator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cra-correlator
+        app.kubernetes.io/part-of: cra-shield-agentguard
+    spec:
+      serviceAccountName: sa-cra-correlator
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cra-correlator
+          image: ghcr.io/jaisato/cra-shield-cra-correlator:v0.1.0@sha256:4444444444444444444444444444444444444444444444444444444444444444
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8003
+          env:
+            - name: APP_ENV
+              value: "production"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: cra-correlator-secrets
+                  key: database_url
+            - name: CRA_CORRELATOR_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cra-correlator-secrets
+                  key: api_key
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            privileged: false
+            procMount: Default
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+              ephemeral-storage: 32Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+              ephemeral-storage: 64Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cra-correlator
+  namespace: cra-shield
+spec:
+  selector:
+    app.kubernetes.io/name: cra-correlator
+  ports:
+    - name: http
+      port: 8003
+      targetPort: http

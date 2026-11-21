@@ -1,0 +1,21 @@
+# Negative admission fixture: foreign-registry unsigned image (rejected by Kyverno 01, 02 & 03)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: fixture-bad-unsigned-image
+  namespace: cra-shield
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: tampered
+      image: docker.io/library/alpine:3.20@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
