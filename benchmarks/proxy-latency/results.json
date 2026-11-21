@@ -1,0 +1,28 @@
+{
+  "agentguard_pep_overhead_ms": {
+    "max": 2.511,
+    "p50": 0.199,
+    "p95": 0.327,
+    "p99": 0.621
+  },
+  "direct_mcp_ms": {
+    "max": 2.967,
+    "p50": 0.63,
+    "p95": 0.996,
+    "p99": 1.373
+  },
+  "generated_at": "2026-11-21T01:54:38Z",
+  "http_200_rate_pct": 100.0,
+  "iterations": 500,
+  "pii_redacted_calls": 500,
+  "proxied_e2e_ms": {
+    "max": 3.725,
+    "p50": 1.058,
+    "p95": 1.666,
+    "p99": 2.106
+  },
+  "sla_max_p95_ms": 15.0,
+  "sla_passed": true,
+  "wall_clock_delta_p95_ms": 0.67,
+  "workload": "query_customer_invoice (dual-JWT + JSON-RPC + schema/SQLi + inline PII redaction)"
+}

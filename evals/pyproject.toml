@@ -1,0 +1,43 @@
+[project]
+name = "cra-shield-redteam-eval"
+version = "0.1.0"
+description = "Hexagonal OWASP LLM 2026 & Agentic Top 10 Red-Team Evaluation Harness for CRA-Shield & AgentGuard"
+requires-python = ">=3.12"
+dependencies = [
+  "httpx>=0.28.1,<1.0.0",
+  "pyyaml>=6.0.2,<7.0.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3.5",
+  "pytest-cov>=6.0.0",
+  "ruff>=0.11.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/redteam_eval"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+
+[tool.coverage.run]
+branch = true
+source = ["src/redteam_eval"]
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S"]
+ignore = ["S101"]

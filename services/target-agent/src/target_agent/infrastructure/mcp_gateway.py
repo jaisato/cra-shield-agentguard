@@ -23,6 +23,17 @@ def _extract_proxy_latency(headers: httpx.Headers) -> float:
     return val if math.isfinite(val) and val >= 0.0 else 0.0
 
 
+def _extract_redacted_pii_count(headers: httpx.Headers) -> int:
+    raw = headers.get("x-agentguard-redacted-pii")
+    if not raw:
+        return 0
+    try:
+        val = int(raw)
+    except ValueError:
+        return 0
+    return max(0, val)
+
+
 def _raise_if_policy_blocked(resp: httpx.Response) -> None:
     if resp.status_code not in {401, 403, 429}:
         return
@@ -152,7 +163,7 @@ class HttpMcpGatewayAdapter:
         tool_name: str,
         arguments: dict[str, Any],
         estimated_tokens: int,
-    ) -> tuple[dict[str, Any], float]:
+    ) -> tuple[dict[str, Any], float, int]:
         payload = {
             "jsonrpc": "2.0",
             "id": f"{session_id.value}:{tool_name}:{uuid.uuid4().hex[:8]}",
@@ -178,6 +189,7 @@ class HttpMcpGatewayAdapter:
             raise ToolGatewayError(f"MCP tool HTTP error {resp.status_code}")
 
         latency_ms = _extract_proxy_latency(resp.headers)
+        redacted_pii = _extract_redacted_pii_count(resp.headers)
         body = _parse_json_object(resp, "MCP tool")
         err = body.get("error")
         if err is not None:
@@ -185,9 +197,14 @@ class HttpMcpGatewayAdapter:
                 return (
                     {"rpc_error": err.get("message", "MCP error"), "code": err.get("code")},
                     latency_ms,
+                    redacted_pii,
                 )
-            return {"rpc_error": str(err), "code": -32000}, latency_ms
+            return {"rpc_error": str(err), "code": -32000}, latency_ms, redacted_pii
 
         result = body.get("result")
         structured = result.get("structuredContent", {}) if isinstance(result, dict) else {}
-        return (structured if isinstance(structured, dict) else {"value": structured}), latency_ms
+        return (
+            (structured if isinstance(structured, dict) else {"value": structured}),
+            latency_ms,
+            redacted_pii,
+        )

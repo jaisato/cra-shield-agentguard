@@ -1,0 +1,70 @@
+{
+  "cra_art14_pipeline": {
+    "art14_alerts_triggered": 1,
+    "elapsed_ms": 52.542,
+    "github_issue_url": "https://github.com/jaisato/cra-shield-agentguard/issues/art14-CVE-2026-44102",
+    "open_art14_kev_count": 1,
+    "sla_max_seconds": 60,
+    "vex_bom_format": "CycloneDX",
+    "vex_spec_version": "1.6",
+    "vex_vulnerability_id": "CVE-2026-44102"
+  },
+  "generated_at": "2026-11-21T01:57:16Z",
+  "kyverno_admission_control": {
+    "adverse_fixtures_rejected": 5,
+    "adverse_fixtures_tested": 5,
+    "cluster_manifest_violations": 0,
+    "fixtures": {
+      "bad-container-override-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-container-override/bypass-attempt: container runAsNonRoot override to false forbidden",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-container-override/bypass-attempt: container runAsUser override to <=0 forbidden",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-container-override/bypass-attempt: capabilities.add must be empty"
+        ]
+      },
+      "bad-mutable-tag-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-verify-cosign-signature: Cosign OIDC signature verification failed for ghcr.io/jaisato/cra-shield-target-agent:latest",
+          "cra-shield-verify-cyclonedx-sbom: CycloneDX 1.6 SBOM attestation missing for ghcr.io/jaisato/cra-shield-target-agent:latest",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-mutable-tag/target-agent: image 'ghcr.io/jaisato/cra-shield-target-agent:latest' must use immutable ghcr.io @sha256 digest"
+        ]
+      },
+      "bad-root-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container: automountServiceAccountToken must be false",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container: securityContext.runAsNonRoot must be true",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container: securityContext.runAsUser must be a positive integer",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container: securityContext.seccompProfile.type must be RuntimeDefault",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container/target-agent-baseline: allowPrivilegeEscalation must be false",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container/target-agent-baseline: readOnlyRootFilesystem must be true",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-root-container/target-agent-baseline: capabilities.drop must include 'ALL'"
+        ]
+      },
+      "bad-unsigned-ghcr-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-verify-cosign-signature: Cosign OIDC signature verification failed for ghcr.io/jaisato/cra-shield-target-agent:v0.1.0@sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "cra-shield-verify-cyclonedx-sbom: CycloneDX 1.6 SBOM attestation missing for ghcr.io/jaisato/cra-shield-target-agent:v0.1.0@sha256:9999999999999999999999999999999999999999999999999999999999999999"
+        ]
+      },
+      "bad-unsigned-pod.yaml": {
+        "admitted": false,
+        "violations": [
+          "cra-shield-verify-cosign-signature: Cosign OIDC signature verification failed for docker.io/library/alpine:3.20@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cra-shield-verify-cyclonedx-sbom: CycloneDX 1.6 SBOM attestation missing for docker.io/library/alpine:3.20@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cra-shield-enforce-restricted-security: Pod/fixture-bad-unsigned-image/tampered: image 'docker.io/library/alpine:3.20@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' must use immutable ghcr.io @sha256 digest"
+        ]
+      },
+      "good-signed-pod.yaml": {
+        "admitted": true,
+        "violations": []
+      }
+    },
+    "good_signed_pod_admitted": true,
+    "tamper_rejection_rate_pct": 100.0
+  },
+  "sla_passed": true
+}

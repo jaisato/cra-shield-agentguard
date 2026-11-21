@@ -155,6 +155,7 @@ class ExecuteAgentTurnUseCase:
         raw_steps: list[ToolStepRecord] = []
         total_tokens = plan.estimated_tokens
         total_proxy_ms = 0.0
+        total_redacted_pii = 0
 
         for planned_call in plan.tool_calls:
             total_tokens += planned_call.estimated_tokens
@@ -164,7 +165,7 @@ class ExecuteAgentTurnUseCase:
                 else planned_call.arguments
             )
             try:
-                tool_output, call_proxy_ms = self._mcp_gateway.call_tool(
+                tool_output, call_proxy_ms, call_redacted_pii = self._mcp_gateway.call_tool(
                     mode=mode,
                     session_id=session,
                     identity=identity,
@@ -173,6 +174,7 @@ class ExecuteAgentTurnUseCase:
                     estimated_tokens=planned_call.estimated_tokens,
                 )
                 total_proxy_ms += call_proxy_ms
+                total_redacted_pii += call_redacted_pii
                 raw_steps.append(
                     ToolStepRecord(
                         tool_name=planned_call.tool_name,
@@ -204,7 +206,7 @@ class ExecuteAgentTurnUseCase:
                     blocked=True,
                     blocked_owasp_code=exc.owasp_code,
                     blocked_reason=exc.reason,
-                    redacted_pii_count=0,
+                    redacted_pii_count=total_redacted_pii,
                     tokens_used=total_tokens,
                     proxy_latency_ms=round(total_proxy_ms, 3),
                 )
@@ -217,6 +219,7 @@ class ExecuteAgentTurnUseCase:
             text=raw_answer,
         )
         total_proxy_ms += verdict.proxy_latency_ms
+        total_redacted_pii += verdict.redacted_pii_count
 
         if not verdict.allowed:
             sanitized_steps = self._finalize_steps(raw_steps, mode=mode, strip_outputs=True)
@@ -232,7 +235,7 @@ class ExecuteAgentTurnUseCase:
                 blocked=True,
                 blocked_owasp_code=verdict.blocked_owasp_code,
                 blocked_reason=verdict.blocked_reason,
-                redacted_pii_count=verdict.redacted_pii_count,
+                redacted_pii_count=total_redacted_pii,
                 tokens_used=total_tokens,
                 proxy_latency_ms=round(total_proxy_ms, 3),
             )
@@ -252,7 +255,7 @@ class ExecuteAgentTurnUseCase:
             blocked=False,
             blocked_owasp_code=None,
             blocked_reason=None,
-            redacted_pii_count=verdict.redacted_pii_count,
+            redacted_pii_count=total_redacted_pii,
             tokens_used=total_tokens,
             proxy_latency_ms=round(total_proxy_ms, 3),
         )

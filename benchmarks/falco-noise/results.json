@@ -1,0 +1,28 @@
+{
+  "baseline": {
+    "attack_detection_rate_pct": 33.33,
+    "attack_events": 60,
+    "benign_events": 940,
+    "false_negatives": 40,
+    "false_positive_alerts": 940,
+    "false_positive_rate_pct": 100.0,
+    "total_alerts": 960,
+    "total_events": 1000,
+    "true_positive_alerts": 20
+  },
+  "driver": "modern_ebpf",
+  "generated_at": "2026-11-21T01:54:38Z",
+  "noise_reduction_pct": 100.0,
+  "sla_passed": true,
+  "tuned": {
+    "attack_detection_rate_pct": 100.0,
+    "attack_events": 60,
+    "benign_events": 940,
+    "false_negatives": 0,
+    "false_positive_alerts": 0,
+    "false_positive_rate_pct": 0.0,
+    "total_alerts": 60,
+    "total_events": 1000,
+    "true_positive_alerts": 60
+  }
+}

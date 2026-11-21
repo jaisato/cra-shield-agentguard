@@ -54,15 +54,19 @@ class _FakeMcpGateway:
         tool_name: str,
         arguments: dict[str, Any],
         estimated_tokens: int,
-    ) -> tuple[dict[str, Any], float]:
+    ) -> tuple[dict[str, Any], float, int]:
         if self._block_tool_on == tool_name:
             raise PolicyBlockedError("LLM03", f"Tool {tool_name} denied", proxy_latency_ms=1.8)
-        return {
-            "ok": True,
-            "tool": tool_name,
-            "iban": "ES9121000418450200051332",
-            "national_id": "12345678Z",
-        }, 1.2
+        return (
+            {
+                "ok": True,
+                "tool": tool_name,
+                "iban": "ES9121000418450200051332",
+                "national_id": "12345678Z",
+            },
+            1.2,
+            2,
+        )
 
 
 class _FakeOutputGuard:
@@ -148,7 +152,7 @@ def test_execute_turn_hardened_redacts_steps_and_blocks_mode_downgrade() -> None
         AgentTurnCommand(prompt="Show invoice INV-2026-001", session_id="sess-1", mode="hardened")
     )
     assert res.blocked is False
-    assert res.redacted_pii_count == 1
+    assert res.redacted_pii_count == 3
     assert res.proxy_latency_ms == 1.7
     # Raw PII MUST NOT leak via steps[].output in hardened mode
     serialized = json.dumps([s.output for s in res.steps])

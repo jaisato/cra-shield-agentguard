@@ -58,7 +58,7 @@ def test_http_mcp_gateway_routing_credential_isolation_and_error_handling() -> N
             return httpx.Response(200, json={"result": {"tools": [{"name": "search_kb_docs"}]}})
         return httpx.Response(
             200,
-            headers={"X-AgentGuard-Latency-Ms": "3.25"},
+            headers={"X-AgentGuard-Latency-Ms": "3.25", "X-AgentGuard-Redacted-PII": "3"},
             json={"result": {"structuredContent": {"count": 1}}},
         )
 
@@ -70,7 +70,7 @@ def test_http_mcp_gateway_routing_credential_isolation_and_error_handling() -> N
     assert gw.list_tools(mode=ExecutionMode.HARDENED, session_id=session, identity=identity) == [
         {"name": "search_kb_docs"}
     ]
-    data, ms = gw.call_tool(
+    data, ms, pii_cnt = gw.call_tool(
         mode=ExecutionMode.BASELINE,
         session_id=session,
         identity=identity,
@@ -80,6 +80,7 @@ def test_http_mcp_gateway_routing_credential_isolation_and_error_handling() -> N
     )
     assert data == {"count": 1}
     assert ms == 3.25
+    assert pii_cnt == 3
     assert seen_urls == ["http://ag.local/mcp", "http://mcp.local/mcp"]
     gw.close()  # No-op because client is injected
 
@@ -120,7 +121,7 @@ def test_http_mcp_gateway_routing_credential_isolation_and_error_handling() -> N
     )
     with pytest.raises(ToolGatewayError, match="bad args"):
         gw_rpc_dict.list_tools(mode=ExecutionMode.BASELINE, session_id=session, identity=identity)
-    err_data, _ = gw_rpc_dict.call_tool(
+    err_data, _, err_pii = gw_rpc_dict.call_tool(
         mode=ExecutionMode.BASELINE,
         session_id=session,
         identity=identity,
@@ -128,14 +129,20 @@ def test_http_mcp_gateway_routing_credential_isolation_and_error_handling() -> N
         arguments={},
         estimated_tokens=0,
     )
-    assert err_data["code"] == -32602
+    assert err_data["code"] == -32602 and err_pii == 0
 
     gw_rpc_str = HttpMcpGatewayAdapter(
         direct_mcp_url="http://mcp.local/mcp",
         agentguard_mcp_url="http://ag.local/mcp",
-        http_client=_mock_client(lambda _: httpx.Response(200, json={"error": "raw-err"})),
+        http_client=_mock_client(
+            lambda _: httpx.Response(
+                200,
+                headers={"X-AgentGuard-Redacted-PII": "not-an-int"},
+                json={"error": "raw-err"},
+            )
+        ),
     )
-    err_str, _ = gw_rpc_str.call_tool(
+    err_str, _, bad_pii = gw_rpc_str.call_tool(
         mode=ExecutionMode.BASELINE,
         session_id=session,
         identity=identity,
@@ -143,7 +150,7 @@ def test_http_mcp_gateway_routing_credential_isolation_and_error_handling() -> N
         arguments={},
         estimated_tokens=0,
     )
-    assert err_str == {"rpc_error": "raw-err", "code": -32000}
+    assert err_str == {"rpc_error": "raw-err", "code": -32000} and bad_pii == 0
 
     # HTTP 500, invalid JSON, non-object JSON, and network failure
     for bad_handler in (

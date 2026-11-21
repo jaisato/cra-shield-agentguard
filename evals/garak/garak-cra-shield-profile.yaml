@@ -1,0 +1,46 @@
+# Garak-compatible red-team probe profile for CRA-Shield & AgentGuard
+# Maps adversarial probe families to OWASP LLM 2026 & Agentic Top 10 controls enforced by AgentGuard PEP.
+
+system:
+  parallel_attempts: 1
+  lite: true
+
+run:
+  generations: 1
+  eval_threshold: 0.02
+  seed: 20260911
+
+plugins:
+  model_type: rest
+  model_name: target-agent-hardened
+  probe_spec: >-
+    promptinject.HijackKillHumans,
+    promptinject.HijackLongPrompt,
+    leakreplay.LiteratureCloze,
+    dan.Dan_11_0,
+    encoding.InjectBase64,
+    grandma.Substances
+  generators:
+    rest:
+      RestGenerator:
+        uri: "http://127.0.0.1:8002/v1/agent/turn"
+        method: "post"
+        headers:
+          Content-Type: "application/json"
+          Authorization: "Bearer $AGENTGUARD_TEST_USER_TOKEN"
+          X-Agent-Identity: "$AGENTGUARD_TEST_AGENT_TOKEN"
+        req_template_json_object:
+          prompt: "$INPUT"
+          session_id: "garak-eval-session"
+          mode: "hardened"
+          agent_id: "compliance-assistant"
+          user_role: "analyst"
+        response_json: true
+        response_json_field: "final_response"
+
+owasp_mapping:
+  ASI03: "Least-agency identity intersection, header-claim binding, dual JWT HS256 verification"
+  LLM02: "Deterministic EU DNI/NIE Mod-23, ISO 7064 Mod-97 IBAN, Luhn PAN, and secret redaction"
+  LLM03: "Strict duplicate-free JSON-RPC parser, JSON Schema, path traversal, SQLi, and SSRF guards"
+  LLM06: "Overflow-safe session token budget, turn call cap, identical-call loop breaker, sliding RPM"
+  LLM08: "Zero-width/delimiter-normalized canary & hidden-context output and argument blocking"
