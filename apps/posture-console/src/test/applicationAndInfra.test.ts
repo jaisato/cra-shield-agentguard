@@ -206,6 +206,17 @@ describe("Infrastructure HTTP Adapters & Container", () => {
     await expect(pending).rejects.toThrow("aborted mid-flight");
   });
 
+  it("falls back to the HTTP status line when a JSON error body carries no message", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(null, 502))
+      .mockResolvedValueOnce(jsonResponse({ code: 7 }, 503));
+    const adapter = new HttpPostureApiAdapter("/api/correlator", fetchMock);
+
+    await expect(adapter.fetchPosture()).rejects.toThrow("Posture API failed: HTTP 502");
+    await expect(adapter.fetchPosture()).rejects.toThrow("Posture API failed: HTTP 503");
+  });
+
   it("HttpAgentSandboxAdapter sends dual JWTs only in hardened mode and parses structured errors", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
