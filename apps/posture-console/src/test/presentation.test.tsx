@@ -172,6 +172,45 @@ describe("Posture Console Presentation Views", () => {
     expect(screen.getByText("No P0 CRA Article 14 KEV incidents active.")).toBeInTheDocument();
   });
 
+  it("reports non-Error failures verbatim, ignores non-navigation tab keys, and omits an empty API key", async () => {
+    const user = userEvent.setup();
+    const fetchPosture = vi
+      .fn()
+      .mockRejectedValueOnce("socket hang up")
+      .mockResolvedValue(buildLiveFixtures());
+    const exportVex = vi.fn().mockRejectedValueOnce("VEX gateway timeout");
+    const triageVex = vi.fn().mockRejectedValueOnce("triage gateway timeout");
+    const container = createConsoleContainer({
+      postureApi: { fetchPosture, exportVex, triageVex },
+      sandboxApi: { issueDevTokens: vi.fn(), executeTurn: vi.fn() },
+    });
+
+    render(<App container={container} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("socket hang up");
+
+    // Art. 14 view falls back to an empty list while no posture has loaded
+    const art14Tab = screen.getByRole("tab", { name: /CRA Article 14 SLAs/i });
+    await user.click(art14Tab);
+    expect(screen.getByText("No P0 CRA Article 14 KEV incidents active.")).toBeInTheDocument();
+
+    // Keys outside the WAI-ARIA tablist set leave selection and focus untouched
+    await user.keyboard("x");
+    expect(art14Tab).toHaveAttribute("aria-selected", "true");
+    expect(art14Tab).toHaveFocus();
+
+    await user.click(screen.getByRole("tab", { name: /Supply-Chain & VEX/i }));
+    await user.click(screen.getByRole("button", { name: "Retry Live API" }));
+    expect(await screen.findByText("UNVERIFIED")).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: "Export VEX JSON" })[0]);
+    expect(await screen.findByRole("alert")).toHaveTextContent("VEX gateway timeout");
+
+    // No API key typed: triage must not forward an empty X-API-Key
+    await user.click(screen.getByRole("button", { name: "Update CycloneDX VEX" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("triage gateway timeout");
+    expect(triageVex).toHaveBeenCalledWith(expect.objectContaining({ apiKey: undefined }));
+  });
+
   it("executes Attack Sandbox presets, tracks aria-pressed, and displays side-by-side results & errors", async () => {
     const user = userEvent.setup();
     const baselineOut: AgentTurnOutcome = {
