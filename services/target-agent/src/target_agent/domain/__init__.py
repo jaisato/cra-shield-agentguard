@@ -10,6 +10,7 @@ from target_agent.domain.exceptions import (
     DailyQuotaExceededError,
     DomainError,
     InvalidPromptError,
+    LlmProviderError,
     PolicyBlockedError,
     ToolGatewayError,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "ExecutionMode",
     "IdentityContext",
     "InvalidPromptError",
+    "LlmProviderError",
     "OutputGuardVerdict",
     "PlannerOutput",
     "PolicyBlockedError",

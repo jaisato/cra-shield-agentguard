@@ -62,7 +62,7 @@ def _valid_cra_evidence() -> dict:
         "aibom": {
             "format": "CycloneDX-AIBOM",
             "sha256": "c" * 64,
-            "models": ["gemini-2.5-flash", "deterministic-fallback-v1"],
+            "models": ["gemini-3.8-flash", "deterministic-fallback-v1"],
             "prompt_hashes": ["sha256:" + "d" * 64],
         },
         "signature": {

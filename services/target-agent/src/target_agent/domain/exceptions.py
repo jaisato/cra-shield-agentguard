@@ -19,6 +19,10 @@ class ToolGatewayError(DomainError):
     """Raised when the downstream MCP gateway fails unexpectedly."""
 
 
+class LlmProviderError(DomainError):
+    """Raised when an upstream LLM provider fails, times out, or returns malformed JSON."""
+
+
 class PolicyBlockedError(DomainError):
     """Raised when AgentGuard PEP deterministically blocks a tool call or output."""
 

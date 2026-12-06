@@ -108,6 +108,10 @@ services:
       AGENTGUARD_BASE_URL: http://agentguard:8080
       LLM_PROVIDER: ${LLM_PROVIDER:-deterministic}
       LLM_DAILY_REQUEST_CAP: ${LLM_DAILY_REQUEST_CAP:-200}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
     depends_on:
       mcp-server:
         condition: service_healthy
