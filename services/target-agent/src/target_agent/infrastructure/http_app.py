@@ -18,6 +18,7 @@ from target_agent.domain.exceptions import (
     ToolGatewayError,
 )
 from target_agent.infrastructure.container import TargetAgentContainer, build_container
+from target_agent.infrastructure.llm_planners import LlmProviderError
 
 
 class AgentTurnPayload(BaseModel):
@@ -64,6 +65,7 @@ def create_app(container: TargetAgentContainer | None = None) -> FastAPI:
             "service": "target-agent",
             "default_mode": ctx.default_mode.value,
             "allow_baseline": ctx.allow_baseline,
+            "llm_provider": ctx.llm_provider,
         }
 
     @app.get("/readyz")
@@ -103,7 +105,7 @@ def create_app(container: TargetAgentContainer | None = None) -> FastAPI:
                 status_code=403,
                 detail={"owasp_code": exc.owasp_code, "reason": exc.reason},
             ) from exc
-        except ToolGatewayError as exc:
+        except (ToolGatewayError, LlmProviderError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return {
             "mode": dto.mode,
@@ -139,7 +141,7 @@ def create_app(container: TargetAgentContainer | None = None) -> FastAPI:
             ) from exc
         except DailyQuotaExceededError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
-        except ToolGatewayError as exc:
+        except (ToolGatewayError, LlmProviderError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         return {
