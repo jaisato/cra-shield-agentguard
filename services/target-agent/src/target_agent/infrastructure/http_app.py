@@ -14,11 +14,11 @@ from target_agent.application.dtos import AgentTurnCommand
 from target_agent.domain.exceptions import (
     DailyQuotaExceededError,
     InvalidPromptError,
+    LlmProviderError,
     PolicyBlockedError,
     ToolGatewayError,
 )
 from target_agent.infrastructure.container import TargetAgentContainer, build_container
-from target_agent.infrastructure.llm_planners import LlmProviderError
 
 
 class AgentTurnPayload(BaseModel):

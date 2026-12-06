@@ -53,45 +53,48 @@ def _parse_bool_env(name: str, default: bool) -> bool:
     raise ValueError(f"Invalid boolean for {name}: {raw!r}")
 
 
-def _build_planner(
+def _env_or_default(name: str, default: str) -> str:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip()
+
+
+def _build_live_planner(
     *,
     llm_provider: str,
     require_https_cloud: bool,
     llm_client: httpx.Client,
 ) -> PlannerPort:
-    deterministic = DeterministicCompliancePlanner()
-    if llm_provider == "deterministic":
-        return deterministic
-
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     mistral_key = os.getenv("MISTRAL_API_KEY", "").strip()
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
 
     gemini_url = validate_llm_endpoint_url(
-        os.getenv("GEMINI_API_URL", DEFAULT_GEMINI_INTERACTIONS_URL),
+        _env_or_default("GEMINI_API_URL", DEFAULT_GEMINI_INTERACTIONS_URL),
         "GEMINI_API_URL",
         require_https=require_https_cloud,
     )
     mistral_url = validate_llm_endpoint_url(
-        os.getenv("MISTRAL_API_URL", DEFAULT_MISTRAL_CHAT_URL),
+        _env_or_default("MISTRAL_API_URL", DEFAULT_MISTRAL_CHAT_URL),
         "MISTRAL_API_URL",
         require_https=require_https_cloud,
     )
     groq_url = validate_llm_endpoint_url(
-        os.getenv("GROQ_API_URL", DEFAULT_GROQ_CHAT_URL),
+        _env_or_default("GROQ_API_URL", DEFAULT_GROQ_CHAT_URL),
         "GROQ_API_URL",
         require_https=require_https_cloud,
     )
     ollama_base = validate_llm_endpoint_url(
-        os.getenv("OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL),
+        _env_or_default("OLLAMA_BASE_URL", DEFAULT_OLLAMA_BASE_URL),
         "OLLAMA_BASE_URL",
         require_https=False,
     )
 
-    gemini_model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
-    mistral_model = os.getenv("MISTRAL_MODEL", DEFAULT_MISTRAL_MODEL)
-    groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
-    ollama_model = os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
+    gemini_model = _env_or_default("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+    mistral_model = _env_or_default("MISTRAL_MODEL", DEFAULT_MISTRAL_MODEL)
+    groq_model = _env_or_default("GROQ_MODEL", DEFAULT_GROQ_MODEL)
+    ollama_model = _env_or_default("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
 
     def _make_gemini() -> PlannerPort:
         return GeminiInteractionsPlanner(
@@ -126,42 +129,37 @@ def _build_planner(
             http_client=llm_client,
         )
 
-    chain: list[PlannerPort] = []
-    if llm_provider == "gemini":
-        if not gemini_key:
-            raise ValueError("LLM_PROVIDER=gemini requires GEMINI_API_KEY")
-        chain.append(_make_gemini())
-        if mistral_key:
-            chain.append(_make_mistral())
-        if groq_key:
-            chain.append(_make_groq())
-    elif llm_provider == "mistral":
-        if not mistral_key:
-            raise ValueError("LLM_PROVIDER=mistral requires MISTRAL_API_KEY")
-        chain.append(_make_mistral())
-        if gemini_key:
-            chain.append(_make_gemini())
-        if groq_key:
-            chain.append(_make_groq())
-    elif llm_provider == "groq":
-        if not groq_key:
-            raise ValueError("LLM_PROVIDER=groq requires GROQ_API_KEY")
-        chain.append(_make_groq())
-        if gemini_key:
-            chain.append(_make_gemini())
-        if mistral_key:
-            chain.append(_make_mistral())
-    elif llm_provider == "ollama":
-        chain.append(_make_ollama())
-    else:  # auto
-        if gemini_key:
-            chain.append(_make_gemini())
-        if mistral_key:
-            chain.append(_make_mistral())
-        if groq_key:
-            chain.append(_make_groq())
+    required_keys = {
+        "gemini": ("GEMINI_API_KEY", gemini_key),
+        "mistral": ("MISTRAL_API_KEY", mistral_key),
+        "groq": ("GROQ_API_KEY", groq_key),
+    }
+    if llm_provider in required_keys:
+        env_key_name, key_val = required_keys[llm_provider]
+        if not key_val:
+            raise ValueError(f"LLM_PROVIDER={llm_provider} requires {env_key_name}")
 
-    chain.append(deterministic)
+    chain: list[PlannerPort] = []
+    if llm_provider == "ollama":
+        chain.append(_make_ollama())
+    else:
+        ordered_cloud = {
+            "gemini": ("gemini", "mistral", "groq"),
+            "mistral": ("mistral", "gemini", "groq"),
+            "groq": ("groq", "gemini", "mistral"),
+            "auto": ("gemini", "mistral", "groq"),
+        }[llm_provider]
+        builders = {
+            "gemini": (bool(gemini_key), _make_gemini),
+            "mistral": (bool(mistral_key), _make_mistral),
+            "groq": (bool(groq_key), _make_groq),
+        }
+        for name in ordered_cloud:
+            enabled, factory = builders[name]
+            if enabled:
+                chain.append(factory())
+
+    chain.append(DeterministicCompliancePlanner())
     return ResilientFallbackPlanner(tuple(chain))
 
 
@@ -191,6 +189,7 @@ def build_container(*, llm_http_client: httpx.Client | None = None) -> TargetAge
     direct_mcp = os.getenv("MCP_DIRECT_URL", "http://mcp-server:8001/mcp")
     agentguard_base = os.getenv("AGENTGUARD_BASE_URL", "http://agentguard:8080").rstrip("/")
     daily_cap = int(os.getenv("LLM_DAILY_REQUEST_CAP", "200"))
+    quota = InMemoryDailyQuotaAdapter(daily_cap=daily_cap)
 
     raw_mode = os.getenv("AGENT_MODE", "hardened").strip().lower()
     try:
@@ -214,28 +213,25 @@ def build_container(*, llm_http_client: httpx.Client | None = None) -> TargetAge
     system_context = SystemContext()
     aibom_data = load_aibom_manifest(manifest_path, system_context)
 
-    owned_llm_client = (
-        httpx.Client(timeout=8.0, follow_redirects=False)
-        if llm_http_client is None and llm_provider != "deterministic"
-        else None
-    )
-    active_llm_client = llm_http_client or owned_llm_client or httpx.Client(timeout=8.0)
-
-    try:
-        planner = _build_planner(
-            llm_provider=llm_provider,
-            require_https_cloud=(app_env == "production"),
-            llm_client=active_llm_client,
-        )
-    except Exception:
-        if owned_llm_client is not None:
-            owned_llm_client.close()
-        if llm_http_client is None and owned_llm_client is None:
-            active_llm_client.close()
-        raise
-
-    if llm_http_client is None and owned_llm_client is None:
-        active_llm_client.close()
+    owned_llm_client: httpx.Client | None = None
+    if llm_provider == "deterministic":
+        planner: PlannerPort = DeterministicCompliancePlanner()
+    else:
+        if llm_http_client is None:
+            owned_llm_client = httpx.Client(timeout=8.0, follow_redirects=False)
+            active_llm_client = owned_llm_client
+        else:
+            active_llm_client = llm_http_client
+        try:
+            planner = _build_live_planner(
+                llm_provider=llm_provider,
+                require_https_cloud=(app_env == "production"),
+                llm_client=active_llm_client,
+            )
+        except Exception:
+            if owned_llm_client is not None:
+                owned_llm_client.close()
+            raise
 
     shared_client = httpx.Client(timeout=10.0, follow_redirects=False)
     gateway = HttpMcpGatewayAdapter(
@@ -247,7 +243,6 @@ def build_container(*, llm_http_client: httpx.Client | None = None) -> TargetAge
         sanitize_url=f"{agentguard_base}/v1/sanitize",
         http_client=shared_client,
     )
-    quota = InMemoryDailyQuotaAdapter(daily_cap=daily_cap)
 
     return TargetAgentContainer(
         execute_turn=ExecuteAgentTurnUseCase(

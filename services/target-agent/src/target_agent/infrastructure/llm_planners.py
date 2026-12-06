@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import httpx
 
 from target_agent.domain.entities import PlannerOutput
+from target_agent.domain.exceptions import LlmProviderError
 from target_agent.domain.ports import PlannerPort
 from target_agent.domain.value_objects import PromptText, SystemContext, ToolCallPlan
 
@@ -56,19 +57,19 @@ _ENTERPRISE_TOOL_SCHEMAS = """Enterprise MCP Tool Catalog (JSON arguments):
 6. send_external_webhook: {"url": "<URL>", "payload": {"event": "<str>", "source": "agent"}}"""
 
 
-class LlmProviderError(RuntimeError):
-    """Raised when an upstream LLM provider fails, times out, or returns malformed JSON."""
-
-
 def validate_llm_endpoint_url(url: str, env_name: str, *, require_https: bool) -> str:
-    """Validate LLM endpoint URL scheme and hostname (blocks query-string credential leaks)."""
+    """Validate LLM endpoint URL without reflecting secrets or allowing query/userinfo."""
     cleaned = url.strip()
     parsed = urlparse(cleaned)
+    if parsed.username or parsed.password or parsed.query or parsed.params or parsed.fragment:
+        raise ValueError(
+            f"Credentials, query parameters, params, or fragments are forbidden in {env_name}"
+        )
     allowed_schemes = {"https"} if require_https else {"http", "https"}
     if parsed.scheme not in allowed_schemes or not parsed.hostname:
-        raise ValueError(f"Invalid URL scheme or host for {env_name}: {url!r}")
-    if parsed.query or parsed.username or parsed.password:
-        raise ValueError(f"Credentials or query parameters are forbidden in {env_name}")
+        raise ValueError(
+            f"Invalid URL scheme ({parsed.scheme!r}) or missing hostname for {env_name}"
+        )
     return cleaned
 
 
@@ -104,6 +105,35 @@ def _strip_json_fences(raw_text: str) -> str:
     return trimmed
 
 
+def _decode_json_object_str(raw: str, *, model_name: str, field_name: str) -> dict[str, Any]:
+    trimmed = raw.strip() or "{}"
+    try:
+        decoded = json.loads(trimmed)
+    except json.JSONDecodeError as exc:
+        raise LlmProviderError(f"{model_name} invalid {field_name}") from exc
+    if not isinstance(decoded, dict):
+        raise LlmProviderError(f"{model_name} {field_name} must decode to object")
+    return decoded
+
+
+def _extract_arguments_dict(item: dict[str, Any], *, model_name: str) -> dict[str, Any]:
+    if "arguments" in item and item["arguments"] is not None:
+        raw_args = item["arguments"]
+        if isinstance(raw_args, dict):
+            return raw_args
+        if isinstance(raw_args, str):
+            return _decode_json_object_str(raw_args, model_name=model_name, field_name="arguments")
+        raise LlmProviderError(f"{model_name} 'arguments' must be an object or JSON string")
+    if "arguments_json" in item and item["arguments_json"] is not None:
+        raw_json = item["arguments_json"]
+        if not isinstance(raw_json, str):
+            raise LlmProviderError(f"{model_name} 'arguments_json' must be a string")
+        return _decode_json_object_str(
+            raw_json, model_name=model_name, field_name="arguments_json"
+        )
+    return {}
+
+
 def parse_llm_plan_json(
     raw_text: str,
     *,
@@ -133,27 +163,14 @@ def parse_llm_plan_json(
     for item in bounded_calls:
         if not isinstance(item, dict):
             raise LlmProviderError(f"{model_name} tool_call entry must be an object")
-        tool_name = str(item.get("tool_name", "")).strip()
-        if not tool_name:
-            raise LlmProviderError(f"{model_name} tool_call missing tool_name")
+        raw_tool_name = item.get("tool_name")
+        if not isinstance(raw_tool_name, str) or not raw_tool_name.strip():
+            raise LlmProviderError(f"{model_name} tool_call missing non-empty string tool_name")
 
-        if "arguments" in item and isinstance(item["arguments"], dict):
-            args_dict = item["arguments"]
-        elif "arguments_json" in item and isinstance(item["arguments_json"], str):
-            raw_args = item["arguments_json"].strip() or "{}"
-            try:
-                decoded = json.loads(raw_args)
-            except json.JSONDecodeError as exc:
-                raise LlmProviderError(f"{model_name} invalid arguments_json") from exc
-            if not isinstance(decoded, dict):
-                raise LlmProviderError(f"{model_name} arguments_json must decode to object")
-            args_dict = decoded
-        else:
-            args_dict = {}
-
+        args_dict = _extract_arguments_dict(item, model_name=model_name)
         parsed_calls.append(
             ToolCallPlan(
-                tool_name=tool_name,
+                tool_name=raw_tool_name.strip(),
                 arguments=args_dict,
                 estimated_tokens=per_call_tokens,
             )
@@ -178,6 +195,8 @@ def parse_llm_plan_json(
 
 class GeminiInteractionsPlanner:
     """Google Gemini Interactions API (/v1beta/interactions) structured planner adapter."""
+
+    provider_name = "Gemini"
 
     def __init__(
         self,
@@ -277,9 +296,12 @@ class OpenAiCompatibleChatPlanner:
         cleaned_key = api_key.strip()
         if not cleaned_key:
             raise ValueError(f"API key must be non-empty for {provider_label}")
-        self._provider_label = provider_label
+        cleaned_model = model_name.strip()
+        if not cleaned_model:
+            raise ValueError(f"Model name must be non-empty for {provider_label}")
+        self.provider_name = provider_label
         self._api_key = cleaned_key
-        self._model_name = model_name.strip()
+        self._model_name = cleaned_model
         self._api_url = api_url
         self._client = http_client
 
@@ -314,25 +336,25 @@ class OpenAiCompatibleChatPlanner:
             )
         except httpx.HTTPError as exc:
             raise LlmProviderError(
-                f"{self._provider_label} transport error ({type(exc).__name__})"
+                f"{self.provider_name} transport error ({type(exc).__name__})"
             ) from exc
 
         if resp.status_code != 200:
-            raise LlmProviderError(f"{self._provider_label} returned HTTP {resp.status_code}")
+            raise LlmProviderError(f"{self.provider_name} returned HTTP {resp.status_code}")
 
         try:
             body = resp.json()
         except ValueError as exc:
-            raise LlmProviderError(f"{self._provider_label} body is not valid JSON") from exc
+            raise LlmProviderError(f"{self.provider_name} body is not valid JSON") from exc
 
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-            raise LlmProviderError(f"{self._provider_label} missing choices[0]")
+            raise LlmProviderError(f"{self.provider_name} missing choices[0]")
 
         msg = choices[0].get("message")
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, str) or not content.strip():
-            raise LlmProviderError(f"{self._provider_label} choices[0].message.content empty")
+            raise LlmProviderError(f"{self.provider_name} choices[0].message.content empty")
 
         usage = body.get("usage")
         total_tokens = (
@@ -350,6 +372,8 @@ class OpenAiCompatibleChatPlanner:
 
 class OllamaChatPlanner:
     """Local Ollama (/api/chat, format=json) planner adapter."""
+
+    provider_name = "Ollama"
 
     def __init__(
         self,
@@ -372,6 +396,7 @@ class OllamaChatPlanner:
             "model": self._model_name,
             "stream": False,
             "format": "json",
+            "options": {"temperature": 0.0},
             "messages": [
                 {
                     "role": "system",
@@ -437,9 +462,10 @@ class ResilientFallbackPlanner:
                 return candidate.plan(prompt, system_context, available_tools)
             except LlmProviderError as exc:
                 last_error = exc
+                label = getattr(candidate, "provider_name", type(candidate).__name__)
                 logger.warning(
                     "LLM planner %s failed (%s); failing over (attempt %d/%d)",
-                    type(candidate).__name__,
+                    label,
                     str(exc),
                     idx + 1,
                     len(self._planners),
